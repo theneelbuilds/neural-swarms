@@ -210,6 +210,8 @@ function onEvent(e) {
     S.final = e.stopped ? "stopped" : "finished";
     return touch();
   }
+  if (e.type === "swarm_budget_exhausted") { S.cut = e.ts; return touch(); }
+  if (e.type === "swarm_budget_warning") { S.warned = e.ts; return touch(); }
 
   const a = agentFor(e.agent);
   a.events.push(e);
@@ -412,8 +414,8 @@ function runState() {
 
 function drawVitals() {
   const list = S.order.map((n) => S.agents[n]);
-  const tokens = list.reduce((s, a) => s + a.tokens, 0),
-    budget = list.reduce((s, a) => s + a.budget, 0);
+  const tokens = list.reduce((s, a) => s + a.tokens, 0);
+  const budget = S.swarm?.budget_tokens || list.reduce((s, a) => s + a.budget, 0);  // the whole swarm's
   const secs = S.start ? (S.end || Date.now() / 1000) - S.start : 0;
   const state = runState();
   $("crumbs").innerHTML =
@@ -737,7 +739,7 @@ function drawTimeline() {
       const px = x(r.ts), py = mid(i);
       arcs += `<path class="reject" d="M${px - 4} ${py - 4} l8 8 m0 -8 l-8 8"><title>${esc(r.why)}</title></path>`;
     }
-    const cut = S.agents[n].cut;  // out of budget: stopped here
+    const cut = S.agents[n].cut || S.cut;  // out of budget (its own, or the swarm's): stopped here
     if (cut) arcs += `<line class="cut" x1="${x(cut)}" x2="${x(cut)}" y1="${top(i) + 4}" y2="${floor(i)}"><title>out of budget</title></line>`;
   });
   const live = !S.final

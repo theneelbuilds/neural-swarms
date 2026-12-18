@@ -15,7 +15,7 @@ from pathlib import Path
 from pydantic import ValidationError
 from yaml import YAMLError
 
-from config import Caps, SwarmConfig, grants, load, starters
+from config import Caps, SwarmConfig, grants, load, starters, total_budget
 
 
 def validate(config: SwarmConfig, caps: Caps, base: Path = Path(".")) -> list[str]:
@@ -34,10 +34,22 @@ def validate(config: SwarmConfig, caps: Caps, base: Path = Path(".")) -> list[st
             f"{len(config.agents)} agents, but the cap is {caps.max_agents}"
         )
 
-    total = sum(a.budget_tokens for a in config.agents)
+    total = total_budget(config)
+    if config.swarm.budget_tokens:
+        for agent in config.agents:
+            if agent.budget_tokens > config.swarm.budget_tokens:
+                problems.append(
+                    f"{agent.id}: budget_tokens {agent.budget_tokens:,} is more than the whole swarm's "
+                    f"({config.swarm.budget_tokens:,})"
+                )
     if total > caps.max_total_tokens:
+        what = (
+            "swarm.budget_tokens is"
+            if config.swarm.budget_tokens
+            else "budgets add up to"
+        )
         problems.append(
-            f"budgets add up to {total:,} tokens, but the cap is {caps.max_total_tokens:,}"
+            f"{what} {total:,} tokens, but the cap is {caps.max_total_tokens:,}"
         )
 
     for agent in config.agents:
@@ -68,24 +80,34 @@ def check_links(config: SwarmConfig) -> list[str]:
     if config.policies is None:
         for agent in config.agents:
             if agent.policies is not None:
-                problems.append(f"{agent.id}: has policies, but there is no top-level 'policies:' section")
+                problems.append(
+                    f"{agent.id}: has policies, but there is no top-level 'policies:' section"
+                )
     else:
         # Once policies exist, nobody gets permissions by default: each agent says what it has.
         for agent in config.agents:
             if agent.policies is None:
-                problems.append(f"{agent.id}: no 'policies:' (use [] for: own folder only, replies only)")
+                problems.append(
+                    f"{agent.id}: no 'policies:' (use [] for: own folder only, replies only)"
+                )
             for name in agent.policies or []:
                 if name not in config.policies:
                     problems.append(f"{agent.id}: no policy called '{name}'")
                 elif set(config.policies[name].send) == {agent.id}:
-                    problems.append(f"{agent.id}: policy '{name}' lets it message only itself")
+                    problems.append(
+                        f"{agent.id}: policy '{name}' lets it message only itself"
+                    )
         for name, policy in config.policies.items():
             for target in policy.send:
                 if target != "*" and target not in ids:
-                    problems.append(f"policy '{name}': send names no agent called '{target}'")
+                    problems.append(
+                        f"policy '{name}': send names no agent called '{target}'"
+                    )
             for folder in policy.write:
                 if folder not in config.swarm.shared:
-                    problems.append(f"policy '{name}': write names '{folder}', which is not in swarm.shared")
+                    problems.append(
+                        f"policy '{name}': write names '{folder}', which is not in swarm.shared"
+                    )
 
     # Who can be woken: start from t=0 and follow who may message whom. Replies
     # don't count - a reply only goes back to someone who is already running.
@@ -98,7 +120,9 @@ def check_links(config: SwarmConfig) -> list[str]:
             todo += can[agent]["send"]
     for agent in config.agents:
         if agent.id not in reached:
-            problems.append(f"{agent.id}: never runs - it isn't in swarm.start and no running agent may message it")
+            problems.append(
+                f"{agent.id}: never runs - it isn't in swarm.start and no running agent may message it"
+            )
     return problems
 
 
@@ -134,8 +158,12 @@ def main():
         print("\n".join(problems))
         sys.exit(1)
     assert config is not None
+    own = sum(a.budget_tokens for a in config.agents)
+    pool = (
+        f" (their own budgets add up to {own:,})" if own != total_budget(config) else ""
+    )
     print(
-        f"OK: {len(config.agents)} agents, {sum(a.budget_tokens for a in config.agents):,} tokens"
+        f"OK: {len(config.agents)} agents, {total_budget(config):,} tokens in total{pool}"
     )
 
 

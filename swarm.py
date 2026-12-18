@@ -40,7 +40,7 @@ from pathlib import Path
 from pydantic import ValidationError
 from yaml import YAMLError
 
-from config import Caps, grants, load, starters
+from config import Caps, grants, load, starters, total_budget
 from validate import validate
 
 ROOT = Path(__file__).resolve().parent
@@ -53,7 +53,9 @@ HEARTBEAT = ROOT / "control" / "supervisor.alive"
 
 
 def open_db(run_id):
-    db = sqlite3.connect(RUNS / run_id / "events.db", isolation_level=None)  # autocommit
+    db = sqlite3.connect(
+        RUNS / run_id / "events.db", isolation_level=None
+    )  # autocommit
     db.execute("pragma journal_mode=wal")  # readers never block the writer
     db.execute("""create table if not exists events (
         id integer primary key, ts real, agent text, type text, data text)""")
@@ -65,8 +67,10 @@ def open_db(run_id):
 
 
 def log(db, agent, type_, **data):
-    db.execute("insert into events (ts, agent, type, data) values (?, ?, ?, ?)",
-               (time.time(), agent, type_, json.dumps(data)))
+    db.execute(
+        "insert into events (ts, agent, type, data) values (?, ?, ?, ?)",
+        (time.time(), agent, type_, json.dumps(data)),
+    )
 
 
 # ---------------------------------------------------------------- launch
@@ -93,13 +97,18 @@ def launch(path, caps=None):
     # control/ can't change a run that already started. Every prompt also gets
     # told where things are - paths only exist once the run does.
     frozen = config.model_dump()
-    can = frozen["grants"] = grants(config)  # what each agent may actually do, expanded once
+    can = frozen["grants"] = grants(
+        config
+    )  # what each agent may actually do, expanded once
     frozen["start"] = starters(config)
+    frozen["budget_tokens"] = total_budget(config)  # the whole swarm's
     for agent, spec in zip(config.agents, frozen["agents"]):
         if agent.prompt_file:
             spec["prompt"] = (path.parent / agent.prompt_file).read_text()
             spec["prompt_file"] = None
-        spec["prompt"] = spec["prompt"].rstrip() + "\n\n" + where_things_are(config, run, agent.id)
+        spec["prompt"] = (
+            spec["prompt"].rstrip() + "\n\n" + where_things_are(config, run, agent.id)
+        )
         (run / "agents" / agent.id).mkdir(parents=True)
         if Path(agent.command[0]).name == "neuralcode":
             # neural-code may write only inside its own folder; this lets it write the
@@ -108,14 +117,27 @@ def launch(path, caps=None):
             folders = [str(run / "shared" / name) for name in can[agent.id]["write"]]
             settings = run / "settings" / f"{agent.id}.json"
             settings.parent.mkdir(exist_ok=True)
-            settings.write_text(json.dumps(
-                {"permissions": {"write_paths": folders}, "sandbox": {"write_paths": folders}}, indent=2))
+            settings.write_text(
+                json.dumps(
+                    {
+                        "permissions": {"write_paths": folders},
+                        "sandbox": {"write_paths": folders},
+                    },
+                    indent=2,
+                )
+            )
             # Its own neural-code home, inside the run: no skills, settings or sessions
             # of yours leak in, and its sessions stay with the run. (Keys come in
             # through the environment - see agent_env - and are never written here.)
             home = run / "homes" / agent.id
             home.mkdir(parents=True)
-            spec["command"] = [*agent.command, "--settings", str(settings), "--home", str(home)]
+            spec["command"] = [
+                *agent.command,
+                "--settings",
+                str(settings),
+                "--home",
+                str(home),
+            ]
     (run / "swarm.json").write_text(json.dumps(frozen, indent=2))
 
     REQUESTS.mkdir(parents=True, exist_ok=True)
@@ -127,30 +149,59 @@ def where_things_are(config, run, me):
     """The part of every prompt the harness writes: where things are, and who you may talk to."""
     can, start = grants(config), starters(config)
     others = [a.id for a in config.agents if a.id != me]
-    lines = ["## Where things are (added by the harness)", "",
-             f"You are `{me}`. Your folder is {run / 'agents' / me}/ - your working directory. Keep your own work there.",
-             "", "Your teammates. You can read their folders, not write in them:"]
+    lines = [
+        "## Where things are (added by the harness)",
+        "",
+        f"You are `{me}`. Your folder is {run / 'agents' / me}/ - your working directory. Keep your own work there.",
+        "",
+        "Your teammates. You can read their folders, not write in them:",
+    ]
     lines += [f"- `{o}`: {run / 'agents' / o}/" for o in others]
     if config.swarm.shared:
         lines += ["", "Shared folders - everyone can read them:"]
-        lines += [f"- {run / 'shared' / name}/" + (" (you can write here)" if name in can[me]["write"] else " (read only for you)")
-                  for name in config.swarm.shared]
+        lines += [
+            f"- {run / 'shared' / name}/"
+            + (
+                " (you can write here)"
+                if name in can[me]["write"]
+                else " (read only for you)"
+            )
+            for name in config.swarm.shared
+        ]
     if len(start) == len(config.agents):
-        lines += ["", "Everyone started when you did, so a teammate's file may not exist yet."]
+        lines += [
+            "",
+            "Everyone started when you did, so a teammate's file may not exist yet.",
+        ]
     else:
         asleep = [o for o in others if o not in start]
-        lines += ["", f"At the start only {', '.join(f'`{s}`' for s in start)} began working. The others "
-                  f"({', '.join(f'`{o}`' for o in asleep)}) start the first time someone messages them."]
+        lines += [
+            "",
+            f"At the start only {', '.join(f'`{s}`' for s in start)} began working. The others "
+            f"({', '.join(f'`{o}`' for o in asleep)}) start the first time someone messages them.",
+        ]
     may = can[me]["send"]
-    lines += ["", "## Talking to teammates", "",
-              "Use the send_message tool. To wait for a teammate, END YOUR TURN: you'll be woken when a",
-              "message arrives, in this same conversation. Don't poll, sleep or keep checking folders.",
-              "When you need an answer, send with expect_reply=true. When you answer a message, set",
-              "in_reply_to to its number. Say what you decided, why, and which file to read."]
+    lines += [
+        "",
+        "## Talking to teammates",
+        "",
+        "Use the send_message tool. To wait for a teammate, END YOUR TURN: you'll be woken when a",
+        "message arrives, in this same conversation. Don't poll, sleep or keep checking folders.",
+        "When you need an answer, send with expect_reply=true. When you answer a message, set",
+        "in_reply_to to its number. Say what you decided, why, and which file to read.",
+    ]
     if len(may) < len(others):
-        lines += ["", ("You may start a conversation with: " + ", ".join(f"`{m}`" for m in may) + ".") if may
-                  else "You don't start conversations.",
-                  "You can always reply to a teammate who messages you (once per message: in the turn you read it, or later for a request you haven't answered yet)."]
+        lines += [
+            "",
+            (
+                "You may start a conversation with: "
+                + ", ".join(f"`{m}`" for m in may)
+                + "."
+            )
+            if may
+            else "You don't start conversations.",
+            "You can always reply to a teammate who messages you (once per message: in the turn you read it, or later for a request you haven't answered yet).",
+        ]
     return "\n".join(lines)
 
 
@@ -170,7 +221,10 @@ def up(port=8642):
 
     REQUESTS.mkdir(parents=True, exist_ok=True)
     url = web.serve(port)
-    print(f"supervisor up · {url} · watching {REQUESTS.relative_to(ROOT)}/ · ctrl-c to quit", flush=True)
+    print(
+        f"supervisor up · {url} · watching {REQUESTS.relative_to(ROOT)}/ · ctrl-c to quit",
+        flush=True,
+    )
     running = {}
     try:
         while True:
@@ -184,7 +238,9 @@ def up(port=8642):
                 out = open(RUNS / run_id / "harness.log", "w")  # noqa: SIM115 - the harness keeps it
                 running[run_id] = subprocess.Popen(
                     [sys.executable, __file__, "run", run_id],
-                    stdout=out, stderr=out, stdin=subprocess.DEVNULL,
+                    stdout=out,
+                    stderr=out,
+                    stdin=subprocess.DEVNULL,
                     start_new_session=True,  # its own process group: ctrl-c here doesn't kill it
                 )
                 print(f"▶ started {run_id}    {url}/#/run/{run_id}", flush=True)
@@ -214,7 +270,9 @@ def prices(models):
     import urllib.request
 
     try:
-        with urllib.request.urlopen("https://openrouter.ai/api/v1/models", timeout=5) as answer:
+        with urllib.request.urlopen(
+            "https://openrouter.ai/api/v1/models", timeout=5
+        ) as answer:
             listing = json.load(answer)["data"]
     except Exception:  # noqa: BLE001 - no prices is fine, we just show tokens
         return {}
@@ -222,8 +280,11 @@ def prices(models):
     for model in listing:
         if model["id"] in models:
             p = model.get("pricing", {})
-            found[model["id"]] = {"prompt": float(p.get("prompt") or 0), "completion": float(p.get("completion") or 0),
-                                  "cached": float(p.get("input_cache_read") or p.get("prompt") or 0)}
+            found[model["id"]] = {
+                "prompt": float(p.get("prompt") or 0),
+                "completion": float(p.get("completion") or 0),
+                "cached": float(p.get("input_cache_read") or p.get("prompt") or 0),
+            }
     return found
 
 
@@ -232,23 +293,38 @@ def cost(usage, price):
     if not usage or not price:
         return 0.0
     cached = usage.get("cached_tokens") or 0
-    return ((usage.get("prompt_tokens", 0) - cached) * price["prompt"] + cached * price["cached"]
-            + usage.get("completion_tokens", 0) * price["completion"])
+    return (
+        (usage.get("prompt_tokens", 0) - cached) * price["prompt"]
+        + cached * price["cached"]
+        + usage.get("completion_tokens", 0) * price["completion"]
+    )
 
 
 def agent_env(keys=False):
     """Our environment minus our own virtualenv (an agent's `python` is the user's, not the
     harness's). For neural-code, also its keys from your own home, since each agent gets an empty one."""
-    env_file = Path(os.environ.get("NEURALCODE_HOME", Path.home() / ".agents")).expanduser() / "env"
+    env_file = (
+        Path(os.environ.get("NEURALCODE_HOME", Path.home() / ".agents")).expanduser()
+        / "env"
+    )
     from_file = {}
     if keys and env_file.is_file():
         for line in env_file.read_text().splitlines():
             if "=" in line and not line.lstrip().startswith("#"):
                 key, value = line.split("=", 1)
                 from_file[key.strip()] = value.strip()
-    env = {**from_file, **{k: v for k, v in os.environ.items() if k not in ("VIRTUAL_ENV", "VIRTUAL_ENV_PROMPT")}}
+    env = {
+        **from_file,
+        **{
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("VIRTUAL_ENV", "VIRTUAL_ENV_PROMPT")
+        },
+    }
     ours = str(ROOT / ".venv")
-    env["PATH"] = os.pathsep.join(p for p in env.get("PATH", "").split(os.pathsep) if not p.startswith(ours))
+    env["PATH"] = os.pathsep.join(
+        p for p in env.get("PATH", "").split(os.pathsep) if not p.startswith(ours)
+    )
     return env
 
 
@@ -262,10 +338,14 @@ class Agent:
 
     def __init__(self, spec, run, db, team):
         self.spec, self.id, self.db, self.team = spec, spec["id"], db, team
-        self.status = run / "status.json"  # who is busy: the PostOffice writes it, mailbox.py reads it
+        self.status = (
+            run / "status.json"
+        )  # who is busy: the PostOffice writes it, mailbox.py reads it
         self.cwd = run / "agents" / self.id
         self.cwd.mkdir(parents=True, exist_ok=True)
-        self.outbox = self.cwd / ".outbox"  # send_message writes here; only the harness reads it
+        self.outbox = (
+            self.cwd / ".outbox"
+        )  # send_message writes here; only the harness reads it
         (run / "logs").mkdir(exist_ok=True)
         self.stderr = open(run / "logs" / f"{self.id}.stderr", "w")  # noqa: SIM115 - the agent's own complaints
         self.pending = {}  # request id -> future
@@ -285,27 +365,59 @@ class Agent:
         self.usage = {}
         self.cost = 0.0
         self.warned = self.exhausted = False
-        self.on_tokens = lambda: None  # the post office checks the budget on every update
+        self.cut = ""  # why it was stopped for budget: its own, or the swarm's
+        self.on_tokens = lambda: (
+            None
+        )  # the post office checks the budget on every update
 
     async def open(self):
-        command = [arg.replace("{model}", self.spec["model"]) for arg in self.spec["command"]]
+        command = [
+            arg.replace("{model}", self.spec["model"]) for arg in self.spec["command"]
+        ]
         self.proc = await asyncio.create_subprocess_exec(
-            *command, cwd=self.cwd,
-            env={**agent_env(keys=Path(command[0]).name == "neuralcode"), "MODEL": self.spec["model"]},
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.stderr,
-            limit=16 * 1024 * 1024,  # one JSON message per line, and tool output can be big
+            *command,
+            cwd=self.cwd,
+            env={
+                **agent_env(keys=Path(command[0]).name == "neuralcode"),
+                "MODEL": self.spec["model"],
+            },
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=self.stderr,
+            limit=16
+            * 1024
+            * 1024,  # one JSON message per line, and tool output can be big
         )
         self.reader = asyncio.create_task(self.read())
-        await self.request("initialize", {"protocolVersion": 1, "clientCapabilities": {}})
-        mailbox = {"name": "swarm", "command": sys.executable, "env": [], "args": [
-            str(ROOT / "mailbox.py"), "--me", self.id, "--outbox", str(self.outbox), "--team", ",".join(self.team),
-            "--status", str(self.status)]}
-        session = await self.request("session/new", {"cwd": str(self.cwd), "mcpServers": [mailbox]})
+        await self.request(
+            "initialize", {"protocolVersion": 1, "clientCapabilities": {}}
+        )
+        mailbox = {
+            "name": "swarm",
+            "command": sys.executable,
+            "env": [],
+            "args": [
+                str(ROOT / "mailbox.py"),
+                "--me",
+                self.id,
+                "--outbox",
+                str(self.outbox),
+                "--team",
+                ",".join(self.team),
+                "--status",
+                str(self.status),
+            ],
+        }
+        session = await self.request(
+            "session/new", {"cwd": str(self.cwd), "mcpServers": [mailbox]}
+        )
         self.session = session["sessionId"]
 
     async def prompt(self, text):
-        result = await self.request("session/prompt", {
-            "sessionId": self.session, "prompt": [{"type": "text", "text": text}]})
+        result = await self.request(
+            "session/prompt",
+            {"sessionId": self.session, "prompt": [{"type": "text", "text": text}]},
+        )
         self.flush()
         return result
 
@@ -318,7 +430,9 @@ class Agent:
                 self.proc.kill()
 
     def send(self, message):
-        self.proc.stdin.write((json.dumps({"jsonrpc": "2.0", **message}) + "\n").encode())
+        self.proc.stdin.write(
+            (json.dumps({"jsonrpc": "2.0", **message}) + "\n").encode()
+        )
 
     async def request(self, method, params):
         self.next_id += 1
@@ -350,10 +464,24 @@ class Agent:
             elif message["method"] == "session/request_permission":
                 # Permissions get their own stage. Until then: no, and write it down.
                 self.flush()
-                log(self.db, self.id, "permission", title=message["params"]["toolCall"].get("title"),
-                    decision="deny")
-                self.send({"id": message["id"], "result": {
-                    "outcome": {"outcome": "selected", "optionId": "reject_once"}}})
+                log(
+                    self.db,
+                    self.id,
+                    "permission",
+                    title=message["params"]["toolCall"].get("title"),
+                    decision="deny",
+                )
+                self.send(
+                    {
+                        "id": message["id"],
+                        "result": {
+                            "outcome": {
+                                "outcome": "selected",
+                                "optionId": "reject_once",
+                            }
+                        },
+                    }
+                )
 
     def on_update(self, update):
         kind = update["sessionUpdate"]
@@ -367,18 +495,45 @@ class Agent:
             return
         self.flush()
         if kind == "tool_call":
-            log(self.db, self.id, "tool_call", call=update.get("toolCallId"),
-                title=update.get("title"), kind=update.get("kind"), input=update.get("rawInput"))
-        elif kind == "tool_call_update" and update.get("status") in ("completed", "failed"):
-            log(self.db, self.id, "tool_result", call=update.get("toolCallId"),
-                status=update["status"], output=str(update.get("rawOutput") or "")[:2000])
+            log(
+                self.db,
+                self.id,
+                "tool_call",
+                call=update.get("toolCallId"),
+                title=update.get("title"),
+                kind=update.get("kind"),
+                input=update.get("rawInput"),
+            )
+        elif kind == "tool_call_update" and update.get("status") in (
+            "completed",
+            "failed",
+        ):
+            log(
+                self.db,
+                self.id,
+                "tool_result",
+                call=update.get("toolCallId"),
+                status=update["status"],
+                output=str(update.get("rawOutput") or "")[:2000],
+            )
         elif kind == "usage_update":
             meta = update.get("_meta", {}).get("neuralcode", {})
             session = meta.get("session_usage") or {}
-            self.tokens = (session.get("prompt_tokens") or 0) + (session.get("completion_tokens") or 0) or self.tokens
-            self.usage, self.cost = session or self.usage, cost(session, self.price) if session else self.cost
-            log(self.db, self.id, "usage", used=update.get("used"), session=meta.get("session_usage"),
-                cost=round(self.cost, 6))
+            self.tokens = (session.get("prompt_tokens") or 0) + (
+                session.get("completion_tokens") or 0
+            ) or self.tokens
+            self.usage, self.cost = (
+                session or self.usage,
+                cost(session, self.price) if session else self.cost,
+            )
+            log(
+                self.db,
+                self.id,
+                "usage",
+                used=update.get("used"),
+                session=meta.get("session_usage"),
+                cost=round(self.cost, 6),
+            )
             self.on_tokens()
 
     def flush(self):
@@ -411,9 +566,13 @@ class PostOffice:
     def __init__(self, run, swarm, db, price_list=None):
         self.db = db
         team = [spec["id"] for spec in swarm["agents"]]
-        self.agents = {spec["id"]: Agent(spec, run, db, team) for spec in swarm["agents"]}
+        self.agents = {
+            spec["id"]: Agent(spec, run, db, team) for spec in swarm["agents"]
+        }
         everyone = {i: {"send": [t for t in team if t != i], "write": []} for i in team}
-        self.grants = swarm["grants"] if "grants" in swarm else everyone  # runs from before policies: everyone
+        self.grants = (
+            swarm["grants"] if "grants" in swarm else everyone
+        )  # runs from before policies: everyone
         self.start = swarm.get("start") or team
         for agent in self.agents.values():
             agent.price = (price_list or {}).get(agent.spec["model"])
@@ -421,6 +580,10 @@ class PostOffice:
             if agent.id not in self.start:
                 agent.state = "dormant"
         self.requests = {}  # message id -> (from, to): answers still owed
+        self.budget = swarm.get("budget_tokens") or sum(
+            a.budget for a in self.agents.values()
+        )
+        self.warned = self.halted = False  # the whole swarm: 80% used / out of budget
         self.changed = asyncio.Event()
         self.turns = set()  # running turn tasks
 
@@ -428,11 +591,19 @@ class PostOffice:
 
     def collect(self, agent):
         """Read everything in one agent's outbox, oldest first."""
-        for path in sorted(agent.outbox.glob("*.json"), key=lambda p: p.stat().st_mtime):
+        for path in sorted(
+            agent.outbox.glob("*.json"), key=lambda p: p.stat().st_mtime
+        ):
             try:
                 envelope = json.loads(path.read_text())
             except (OSError, ValueError):
-                log(self.db, agent.id, "message_rejected", reason="unreadable", file=path.name)
+                log(
+                    self.db,
+                    agent.id,
+                    "message_rejected",
+                    reason="unreadable",
+                    file=path.name,
+                )
             else:
                 self.accept(agent, envelope)
             path.unlink(missing_ok=True)  # recorded first, then removed
@@ -440,21 +611,38 @@ class PostOffice:
     def accept(self, sender, envelope):
         to = envelope.get("to")
         reason = (
-            "sent after it was stopped" if sender.state == "failed" else
-            "sent after its budget ran out" if sender.exhausted else
-            "no such teammate" if to not in self.agents else
-            "can't message yourself" if to == sender.id else
-            "empty" if not str(envelope.get("text") or "").strip() else
-            f"more than {MAX_SENDS} messages in one turn" if sender.sends >= MAX_SENDS else None)
-        if not reason and self.db.execute("select 1 from messages where sender = ? and client_id = ?",
-                                          (sender.id, envelope.get("id"))).fetchone():
+            "sent after its was stopped"
+            if sender.state == "failed"
+            else "sent after its budget ran out"
+            if sender.exhausted
+            else "no such teammate"
+            if to not in self.agents
+            else "can't message yourself"
+            if to == sender.id
+            else "empty"
+            if not str(envelope.get("text") or "").strip()
+            else f"more than {MAX_SENDS} messages in one turn"
+            if sender.sends >= MAX_SENDS
+            else None
+        )
+        if (
+            not reason
+            and self.db.execute(
+                "select 1 from messages where sender = ? and client_id = ?",
+                (sender.id, envelope.get("id")),
+            ).fetchone()
+        ):
             return  # seen it already
         may_start = not reason and to in self.grants[sender.id]["send"]
         answering = None
         if not reason:
-            answering, reason = self.reply_to(sender, to, envelope.get("in_reply_to"), may_start)
+            answering, reason = self.reply_to(
+                sender, to, envelope.get("in_reply_to"), may_start
+            )
         if not reason and answering is None and not may_start:
-            reason = f"{sender.id}'s policies don't let it start a conversation with {to}"
+            reason = (
+                f"{sender.id}'s policies don't let it start a conversation with {to}"
+            )
         if reason:
             log(self.db, sender.id, "message_rejected", to=to, reason=reason)
             return
@@ -465,23 +653,62 @@ class PostOffice:
         cur = self.db.execute(
             "insert into messages (ts, sender, recipient, client_id, text, expect_reply, in_reply_to)"
             " values (?, ?, ?, ?, ?, ?, ?)",
-            (time.time(), sender.id, to, envelope.get("id"), envelope["text"], ask, answering))
+            (
+                time.time(),
+                sender.id,
+                to,
+                envelope.get("id"),
+                envelope["text"],
+                ask,
+                answering,
+            ),
+        )
         sender.sends += 1
-        message = {"id": cur.lastrowid, "from": sender.id, "to": to, "text": envelope["text"],
-                   "expect_reply": ask, "kind": "message", "in_reply_to": answering}
+        message = {
+            "id": cur.lastrowid,
+            "from": sender.id,
+            "to": to,
+            "text": envelope["text"],
+            "expect_reply": ask,
+            "kind": "message",
+            "in_reply_to": answering,
+        }
         # Don't wake them: only for a note nobody has to act on. A request, or a
         # reply, always wakes.
-        message["wake"] = envelope.get("wake", True) is not False or ask or answering is not None
-        log(self.db, sender.id, "message", msg=message["id"], to=to, text=message["text"],
-            expect_reply=ask, in_reply_to=answering, wake=message["wake"])
+        message["wake"] = (
+            envelope.get("wake", True) is not False or ask or answering is not None
+        )
+        log(
+            self.db,
+            sender.id,
+            "message",
+            msg=message["id"],
+            to=to,
+            text=message["text"],
+            expect_reply=ask,
+            in_reply_to=answering,
+            wake=message["wake"],
+        )
         settles = [answering] if answering is not None else []
         if answering is not None and envelope.get("in_reply_to") is None:
-            settles += [r for r in sender.handling if r != answering and self.requests.get(r) == (to, sender.id)]
+            settles += [
+                r
+                for r in sender.handling
+                if r != answering and self.requests.get(r) == (to, sender.id)
+            ]
         for request in settles:
             if self.requests.get(request) == (to, sender.id):
                 self.requests.pop(request)
                 sender.may_reply.pop(request, None)
-                log(self.db, to, "completion", request=request, by=sender.id, how="reply", message=message["id"])
+                log(
+                    self.db,
+                    to,
+                    "completion",
+                    request=request,
+                    by=sender.id,
+                    how="reply",
+                    message=message["id"],
+                )
         if ask:
             self.requests[message["id"]] = (sender.id, to)
         self.deliver(message)
@@ -499,25 +726,45 @@ class PostOffice:
             if rights.get(said) == to:
                 return said, None
             if may_start:
-                return None, None  # an old or wrong number: still a message, just not a reply
-            return None, f"[{said}] isn't a message from {to} that {sender.id} can still answer"
+                return (
+                    None,
+                    None,
+                )  # an old or wrong number: still a message, just not a reply
+            return (
+                None,
+                f"[{said}] isn't a message from {to} that {sender.id} can still answer",
+            )
         mine = [m for m, frm in rights.items() if frm == to]
         asked = [m for m in mine if self.requests.get(m) == (to, sender.id)]
         if len(mine) == 1:
             return mine[0], None
         if asked:
-            return min(asked), None  # several requests from them: a reply with no number answers them all
+            return (
+                min(asked),
+                None,
+            )  # several requests from them: a reply with no number answers them all
         if mine and not may_start:
-            return None, f"several messages from {to} this turn: say which one with in_reply_to"
+            return (
+                None,
+                f"several messages from {to} this turn: say which one with in_reply_to",
+            )
         return None, None
 
     def deliver(self, message):
         recipient = self.agents[message["to"]]
         if recipient.state in ("done", "failed"):
-            log(self.db, message["from"], "undeliverable", message=message["id"], to=recipient.id,
-                reason=recipient.state)
+            log(
+                self.db,
+                message["from"],
+                "undeliverable",
+                message=message["id"],
+                to=recipient.id,
+                reason=recipient.state,
+            )
             if message["kind"] == "message" and message["expect_reply"]:
-                self.complete(message["id"], "failure", f"{recipient.id} has {recipient.state}")
+                self.complete(
+                    message["id"], "failure", f"{recipient.id} has {recipient.state}"
+                )
             return
         recipient.inbox.append(message)
         self.changed.set()
@@ -526,7 +773,15 @@ class PostOffice:
         """Settle a request that won't get a reply: tell whoever asked."""
         asker, asked = self.requests.pop(request)
         log(self.db, asker, "completion", request=request, by=asked, how=how, why=why)
-        notice = {"id": None, "from": asked, "to": asker, "kind": how, "request": request, "text": why, "wake": True}
+        notice = {
+            "id": None,
+            "from": asked,
+            "to": asker,
+            "kind": how,
+            "request": request,
+            "text": why,
+            "wake": True,
+        }
         self.publish()
         if self.agents[asker].state not in ("done", "failed"):
             self.agents[asker].inbox.append(notice)
@@ -534,10 +789,18 @@ class PostOffice:
 
     def publish(self):
         """Write who is busy, for mailbox.py to tell senders. Renamed into place: never half-written."""
-        status = {a.id: {"state": a.state, "queued": len(a.inbox), "may_send": self.grants[a.id]["send"],
-                         "may_reply": sorted(set(a.may_reply.values())),
-                         "waiting_on": sorted({to for asker, to in self.requests.values() if asker == a.id})}
-                  for a in self.agents.values()}
+        status = {
+            a.id: {
+                "state": a.state,
+                "queued": len(a.inbox),
+                "may_send": self.grants[a.id]["send"],
+                "may_reply": sorted(set(a.may_reply.values())),
+                "waiting_on": sorted(
+                    {to for asker, to in self.requests.values() if asker == a.id}
+                ),
+            }
+            for a in self.agents.values()
+        }
         path = next(iter(self.agents.values())).status
         temp = path.with_suffix(".tmp")
         temp.write_text(json.dumps(status))
@@ -545,55 +808,147 @@ class PostOffice:
 
     # ---- budgets
 
+    def spent(self):
+        return sum(a.tokens for a in self.agents.values())
+
     def check_budget(self, agent):
-        """Called on every usage update. At 80%: a warning in its next prompt. At 100%: stop it."""
-        if not agent.budget or agent.exhausted:
-            return
-        if agent.tokens >= agent.budget:
-            self.collect(agent)  # what it sent before running out still goes...
-            agent.exhausted = True  # ...anything after is refused (see accept)
-            log(self.db, agent.id, "budget_exhausted", tokens=agent.tokens, budget=agent.budget)
-            if agent.state == "busy" and getattr(agent, "session", None):
-                agent.send({"method": "session/cancel", "params": {"sessionId": agent.session}})
-                proc = agent.proc
-                asyncio.get_running_loop().call_later(GRACE, lambda: proc.returncode is None and proc.kill())
-        elif not agent.warned and agent.tokens >= 0.8 * agent.budget:
-            agent.warned = True
-            log(self.db, agent.id, "budget_warning", tokens=agent.tokens, budget=agent.budget)
+        """Called on every usage update. At 80%: a warning in the next prompt. At 100%: stop.
+
+        Two limits: the agent's own, and the whole swarm's. Out of its own budget, one agent
+        stops; out of the swarm's, everyone does and no new turn starts."""
+        if agent.budget and not agent.exhausted:
+            if agent.tokens >= agent.budget:
+                log(
+                    self.db,
+                    agent.id,
+                    "budget_exhausted",
+                    tokens=agent.tokens,
+                    budget=agent.budget,
+                )
+                self.cut_off(
+                    agent,
+                    f"out of budget ({agent.tokens:,} of {agent.budget:,} tokens)",
+                )
+            elif not agent.warned and agent.tokens >= 0.8 * agent.budget:
+                agent.warned = True
+                log(
+                    self.db,
+                    agent.id,
+                    "budget_warning",
+                    tokens=agent.tokens,
+                    budget=agent.budget,
+                )
+        spent = self.spent()
+        if self.budget and not self.halted:
+            if spent >= self.budget:
+                self.halted = True
+                log(
+                    self.db,
+                    None,
+                    "swarm_budget_exhausted",
+                    tokens=spent,
+                    budget=self.budget,
+                )
+                for other in self.agents.values():
+                    if not other.exhausted:
+                        self.cut_off(
+                            other,
+                            f"the swarm ran out of budget ({spent:,} of {self.budget:,} tokens)",
+                        )
+                self.changed.set()
+            elif not self.warned and spent >= 0.8 * self.budget:
+                self.warned = True
+                log(
+                    self.db,
+                    None,
+                    "swarm_budget_warning",
+                    tokens=spent,
+                    budget=self.budget,
+                )
+
+    def cut_off(self, agent, why):
+        """Stop an agent for budget. What it sent before still goes; anything after is refused."""
+        self.collect(agent)
+        agent.exhausted, agent.cut = True, why
+        if agent.state == "busy" and getattr(agent, "session", None):
+            agent.send(
+                {"method": "session/cancel", "params": {"sessionId": agent.session}}
+            )
+            proc = agent.proc
+            asyncio.get_running_loop().call_later(
+                GRACE, lambda: proc.returncode is None and proc.kill()
+            )
 
     def budget_line(self, agent):
-        if not agent.budget:
-            return []
-        line = f"Budget: {agent.tokens:,} of {agent.budget:,} tokens used ({100 * agent.tokens // agent.budget}%)."
-        if agent.warned:
-            line += " You're close to your limit: finish your part now, or hand it off, before you are stopped."
-        return [line]
+        lines = []
+        if agent.budget:
+            line = f"Budget: {agent.tokens:,} of your {agent.budget:,} tokens used ({100 * agent.tokens // agent.budget}%)."
+            if agent.warned:
+                line += " You're close to your limit: finish your part now, or hand it off, before you are stopped."
+            lines.append(line)
+        if self.budget:
+            spent = self.spent()
+            line = f"The whole swarm: {spent:,} of {self.budget:,} tokens used ({100 * spent // self.budget}%)."
+            if self.warned:
+                line += " The team is close to its limit: wrap up now; everyone stops when it runs out."
+            lines.append(line)
+        return lines
 
     # ---- turns
 
     def wake_text(self, agent, batch):
-        lines = ["New messages (from the harness; lines starting with │ are your teammates' words)", ""]
+        lines = [
+            "New messages (from the harness; lines starting with │ are your teammates' words)",
+            "",
+        ]
         for m in batch:
             if m["kind"] == "message":
-                note = (f" - answering your [{m['in_reply_to']}]" if m["in_reply_to"] else "") + (
-                    f" - expects a reply (in_reply_to={m['id']})" if m["expect_reply"] else "") + (
-                    "" if m["wake"] else " - a note, no action needed")
+                note = (
+                    (
+                        f" - answering your [{m['in_reply_to']}]"
+                        if m["in_reply_to"]
+                        else ""
+                    )
+                    + (
+                        f" - expects a reply (in_reply_to={m['id']})"
+                        if m["expect_reply"]
+                        else ""
+                    )
+                    + ("" if m["wake"] else " - a note, no action needed")
+                )
                 lines.append(f"[{m['id']}] from {m['from']}{note}:")
                 lines += [f"│ {line}" for line in m["text"].splitlines()]
             elif m["kind"] == "receipt":
-                lines.append(f"· {m['from']} ended its turn without replying to your [{m['request']}].")
+                lines.append(
+                    f"· {m['from']} ended its turn without replying to your [{m['request']}]."
+                )
             else:
-                lines.append(f"· your [{m['request']}] to {m['from']} failed: {m['text']}.")
+                lines.append(
+                    f"· your [{m['request']}] to {m['from']} failed: {m['text']}."
+                )
             lines.append("")
-        waiting = [f"[{r}] {to}" for r, (asker, to) in self.requests.items() if asker == agent.id]
+        waiting = [
+            f"[{r}] {to}"
+            for r, (asker, to) in self.requests.items()
+            if asker == agent.id
+        ]
         if waiting:
             lines += ["Still waiting on replies to: " + ", ".join(waiting), ""]
         new = {m["id"] for m in batch}
-        owed = [f"[{r}] {self.requests[r][0]}" for r in agent.handling if r in self.requests and r not in new]
+        owed = [
+            f"[{r}] {self.requests[r][0]}"
+            for r in agent.handling
+            if r in self.requests and r not in new
+        ]
         if owed:
-            lines += ["You still owe a reply to: " + ", ".join(owed) + " (use in_reply_to)", ""]
+            lines += [
+                "You still owe a reply to: " + ", ".join(owed) + " (use in_reply_to)",
+                "",
+            ]
         lines += self.budget_line(agent)
-        lines.append("Continue your work. If you need more input from a teammate, end your turn.")
+        lines.append(
+            "Continue your work. If you need more input from a teammate, end your turn."
+        )
         return "\n".join(lines)
 
     def start_turn(self, agent, text, batch):
@@ -602,12 +957,21 @@ class PostOffice:
         # Requests it still owes from earlier turns stay answerable: it may have asked
         # someone else first (A asks B, B asks C, C answers, B answers A).
         agent.handling = [r for r in agent.handling if r in self.requests] + [
-            m["id"] for m in batch if m["kind"] == "message" and m["expect_reply"]]
-        agent.may_reply = {r: self.requests[r][0] for r in agent.handling if r in self.requests}
+            m["id"] for m in batch if m["kind"] == "message" and m["expect_reply"]
+        ]
+        agent.may_reply = {
+            r: self.requests[r][0] for r in agent.handling if r in self.requests
+        }
         agent.may_reply |= {m["id"]: m["from"] for m in batch if m["kind"] == "message"}
         self.publish()
-        log(self.db, agent.id, "turn_start", turn=agent.turns,
-            messages=[m["id"] for m in batch if m["id"]], notices=[m["request"] for m in batch if not m["id"]])
+        log(
+            self.db,
+            agent.id,
+            "turn_start",
+            turn=agent.turns,
+            messages=[m["id"] for m in batch if m["id"]],
+            notices=[m["request"] for m in batch if not m["id"]],
+        )
         task = asyncio.create_task(self.turn(agent, text))
         self.turns.add(task)
         task.add_done_callback(self.turns.discard)
@@ -618,22 +982,41 @@ class PostOffice:
             result = await asyncio.wait_for(agent.prompt(text), TURN_TIMEOUT)
         except Exception as failure:  # noqa: BLE001 - one broken agent doesn't end the swarm
             agent.flush()
-            why = "timed out" if isinstance(failure, TimeoutError) else f"{type(failure).__name__}: {failure}"
-        self.collect(agent)  # what it sent before the turn ended counts - before anything else
+            why = (
+                "timed out"
+                if isinstance(failure, TimeoutError)
+                else f"{type(failure).__name__}: {failure}"
+            )
+        self.collect(
+            agent
+        )  # what it sent before the turn ended counts - before anything else
         if agent.exhausted:
-            why = f"out of budget ({agent.tokens:,} of {agent.budget:,} tokens)"
+            why = agent.cut
         if why:
             self.fail(agent, why)  # fails every request still owed by it
         else:
-            log(self.db, agent.id, "turn_end", turn=agent.turns, stop=result.get("stopReason"), tokens=agent.tokens,
-                cost=round(agent.cost, 6))
+            log(
+                self.db,
+                agent.id,
+                "turn_end",
+                turn=agent.turns,
+                stop=result.get("stopReason"),
+                tokens=agent.tokens,
+                cost=round(agent.cost, 6),
+            )
             # A request it hasn't answered: if it is waiting on someone itself, it's
             # probably finding out - the request stays open. If not, the asker is told.
             # Unread mail counts too: an answer may have come in during this turn.
-            waiting = bool(agent.inbox) or any(asker == agent.id for asker, _ in self.requests.values())
+            waiting = bool(agent.inbox) or any(
+                asker == agent.id for asker, _ in self.requests.values()
+            )
             for request in agent.handling:
                 if request in self.requests and not waiting:
-                    self.complete(request, "receipt", f"{agent.id} ended its turn without replying")
+                    self.complete(
+                        request,
+                        "receipt",
+                        f"{agent.id} ended its turn without replying",
+                    )
             agent.handling = [r for r in agent.handling if r in self.requests]
             agent.state = "idle"
         agent.may_reply = {}  # notes are answerable in the turn they're seen; owed requests carry over
@@ -646,7 +1029,9 @@ class PostOffice:
             return
         agent.state = "failed"
         if getattr(agent, "proc", None) and agent.proc.returncode is None:
-            asyncio.get_running_loop().call_later(GRACE, lambda p=agent.proc: p.returncode is None and p.kill())
+            asyncio.get_running_loop().call_later(
+                GRACE, lambda p=agent.proc: p.returncode is None and p.kill()
+            )
         log(self.db, agent.id, "agent_error", error=why)
         for request, (_, asked) in list(self.requests.items()):
             if asked == agent.id:
@@ -657,19 +1042,33 @@ class PostOffice:
 
     async def run(self):
         async def open_one(agent):
-            log(self.db, agent.id, "agent_start", model=agent.spec["model"], command=agent.spec["command"])
+            log(
+                self.db,
+                agent.id,
+                "agent_start",
+                model=agent.spec["model"],
+                command=agent.spec["command"],
+            )
             try:
                 await asyncio.wait_for(agent.open(), STARTUP_TIMEOUT)
             except Exception as failure:  # noqa: BLE001
                 self.fail(agent, f"didn't start: {type(failure).__name__}: {failure}")
             else:
-                self.start_turn(agent, agent.spec["prompt"] + "\n\n" + "\n".join(self.budget_line(agent)), [])
+                self.start_turn(
+                    agent,
+                    agent.spec["prompt"] + "\n\n" + "\n".join(self.budget_line(agent)),
+                    [],
+                )
 
-        await asyncio.gather(*(open_one(a) for a in self.agents.values() if a.id in self.start))
+        await asyncio.gather(
+            *(open_one(a) for a in self.agents.values() if a.id in self.start)
+        )
         while True:
             for agent in self.agents.values():
                 self.collect(agent)
             for agent in self.agents.values():
+                if self.halted:
+                    break  # out of budget: no new turns, only waiting for the running ones to stop
                 if agent.state == "dormant" and any(m["wake"] for m in agent.inbox):
                     batch, agent.inbox = agent.inbox, []
                     agent.state = "starting"
@@ -683,22 +1082,45 @@ class PostOffice:
                     batch, agent.inbox = agent.inbox, []
                     self.start_turn(agent, self.wake_text(agent, batch), batch)
             busy = any(a.state in ("starting", "busy") for a in self.agents.values())
-            mail = any(m["wake"] for a in self.agents.values() if a.state in ("idle", "dormant") for m in a.inbox)
-            if not busy and not mail and not any(any(a.outbox.glob("*.json")) for a in self.agents.values()):
+            mail = any(
+                m["wake"]
+                for a in self.agents.values()
+                if a.state in ("idle", "dormant")
+                for m in a.inbox
+            )
+            if self.halted and not busy:
+                return  # out of budget, and everyone has stopped
+            if (
+                not busy
+                and not mail
+                and not any(any(a.outbox.glob("*.json")) for a in self.agents.values())
+            ):
                 return  # quiescent: nobody working, nothing to deliver
             self.publish()
             self.changed.clear()
             try:
-                await asyncio.wait_for(self.changed.wait(), 0.5)  # a turn ended, or check outboxes again
+                await asyncio.wait_for(
+                    self.changed.wait(), 0.5
+                )  # a turn ended, or check outboxes again
             except TimeoutError:
                 pass
 
     async def first_wake(self, agent, batch):
         """A dormant agent's first mail: start it, and give it its role and the mail together."""
-        log(self.db, agent.id, "agent_start", model=agent.spec["model"], command=agent.spec["command"])
+        log(
+            self.db,
+            agent.id,
+            "agent_start",
+            model=agent.spec["model"],
+            command=agent.spec["command"],
+        )
         try:
             await asyncio.wait_for(agent.open(), STARTUP_TIMEOUT)
-            self.start_turn(agent, agent.spec["prompt"] + "\n\n" + self.wake_text(agent, batch), batch)
+            self.start_turn(
+                agent,
+                agent.spec["prompt"] + "\n\n" + self.wake_text(agent, batch),
+                batch,
+            )
         except Exception as failure:  # noqa: BLE001 - whatever breaks, it must not stay "starting"
             agent.inbox = batch + agent.inbox
             self.fail(agent, f"didn't start: {type(failure).__name__}: {failure}")
@@ -707,17 +1129,36 @@ class PostOffice:
     async def close(self):
         for agent in self.agents.values():
             if agent.inbox:
-                log(self.db, agent.id, "unread", messages=[m["id"] for m in agent.inbox if m["id"]])
+                log(
+                    self.db,
+                    agent.id,
+                    "unread",
+                    messages=[m["id"] for m in agent.inbox if m["id"]],
+                )
         for task in self.turns:
             task.cancel()
         for agent in self.agents.values():
             if agent.state == "dormant":
-                log(self.db, agent.id, "agent_done", stop="never started", turns=0, tokens=0)
+                log(
+                    self.db,
+                    agent.id,
+                    "agent_done",
+                    stop="never started",
+                    turns=0,
+                    tokens=0,
+                )
                 agent.state = "done"
             elif agent.state != "failed":
                 agent.state = "done"
-                log(self.db, agent.id, "agent_done", stop="quiescent", turns=agent.turns, tokens=agent.tokens,
-                    cost=round(agent.cost, 6))
+                log(
+                    self.db,
+                    agent.id,
+                    "agent_done",
+                    stop="out of budget" if agent.exhausted else "quiescent",
+                    turns=agent.turns,
+                    tokens=agent.tokens,
+                    cost=round(agent.cost, 6),
+                )
             await agent.close()
         self.publish()
 
@@ -727,8 +1168,14 @@ async def run_swarm(run_id):
     swarm = json.loads((run / "swarm.json").read_text())
     db = open_db(run_id)
     (run / "harness.pid").write_text(str(os.getpid()))
-    log(db, None, "run_start", name=swarm["name"], goal=swarm["goal"],
-        agents=[a["id"] for a in swarm["agents"]])
+    log(
+        db,
+        None,
+        "run_start",
+        name=swarm["name"],
+        goal=swarm["goal"],
+        agents=[a["id"] for a in swarm["agents"]],
+    )
 
     price_list = prices({a["model"] for a in swarm["agents"]})
     log(db, None, "prices", models=price_list)
@@ -745,8 +1192,10 @@ async def run_swarm(run_id):
         if getattr(agent, "proc", None) and agent.proc.returncode is None:
             agent.proc.kill()
     spent = sum(a.cost for a in office.agents.values())
-    log(db, None, "run_done", stopped=stopped, outcome="stopped" if stopped else "quiescent",
-        tokens=sum(a.tokens for a in office.agents.values()), cost=round(spent, 6))
+    outcome = "stopped" if stopped else "out of budget" if office.halted else "quiescent"
+    log(db, None, "run_done", stopped=stopped, outcome=outcome,
+        tokens=sum(a.tokens for a in office.agents.values()),
+        cost=round(spent, 6))
 
 
 # ---------------------------------------------------------------- views
@@ -769,7 +1218,9 @@ def watch(run_id, agent=None):
     if not (RUNS / run_id).exists():
         sys.exit(f"no run named {run_id}")
     if not path.exists():
-        print("waiting for the supervisor to start it (is `uv run swarm.py up` running?)")
+        print(
+            "waiting for the supervisor to start it (is `uv run swarm.py up` running?)"
+        )
     while not path.exists():
         time.sleep(0.5)
 
@@ -811,9 +1262,19 @@ def describe(type_, data):
     if type_ == "permission":
         return f"\033[33m? {data['title']} → {data['decision']}\033[0m"
     if type_ == "message":
-        to = f"→ {data['to']}" + (f" (re [{data['in_reply_to']}])" if data.get("in_reply_to") else "")
-        ask = " · expects a reply" if data.get("expect_reply") else "" if data.get("wake", True) else " · note (no wake)"
-        return f"\033[1;36m✉ [{data['msg']}] {to}{ask}\033[0m\n" + "\n".join("  │ " + t for t in data["text"].splitlines())
+        to = f"→ {data['to']}" + (
+            f" (re [{data['in_reply_to']}])" if data.get("in_reply_to") else ""
+        )
+        ask = (
+            " · expects a reply"
+            if data.get("expect_reply")
+            else ""
+            if data.get("wake", True)
+            else " · note (no wake)"
+        )
+        return f"\033[1;36m✉ [{data['msg']}] {to}{ask}\033[0m\n" + "\n".join(
+            "  │ " + t for t in data["text"].splitlines()
+        )
     if type_ == "message_rejected":
         return f"\033[31m✉ rejected (to {data.get('to')}): {data['reason']}\033[0m"
     if type_ == "completion" and data["how"] != "reply":
@@ -821,6 +1282,10 @@ def describe(type_, data):
     if type_ == "turn_start" and data["turn"] > 1:
         woke = ", ".join(f"[{m}]" for m in data["messages"]) or "a notice"
         return f"\033[1m⏰ woken by {woke} (turn {data['turn']})\033[0m"
+    if type_ == "swarm_budget_warning":
+        return f"\033[33m⚠ the swarm has used 80% of its budget ({data['tokens']:,} of {data['budget']:,} tokens)\033[0m"
+    if type_ == "swarm_budget_exhausted":
+        return f"\033[31m■ the swarm is out of budget ({data['tokens']:,} of {data['budget']:,} tokens) - stopping everyone\033[0m"
     if type_ == "budget_warning":
         return f"\033[33m⚠ 80% of budget ({data['tokens']:,} of {data['budget']:,} tokens)\033[0m"
     if type_ == "budget_exhausted":
@@ -832,8 +1297,17 @@ def describe(type_, data):
     if type_ == "agent_error":
         return f"\033[31merror: {data['error']}\033[0m"
     if type_ == "run_done":
-        spent = f" · {data.get('tokens', 0):,} tokens · ${data['cost']:.3f}" if data.get("cost") else ""
-        return ("stopped" if data["stopped"] else "quiescent: nobody working, no mail left") + spent
+        spent = (
+            f" · {data.get('tokens', 0):,} tokens · ${data['cost']:.3f}"
+            if data.get("cost")
+            else ""
+        )
+        outcome = data.get("outcome") or ("stopped" if data["stopped"] else "quiescent")
+        label = {
+            "stopped": "stopped",
+            "out of budget": "out of budget: everyone stopped",
+        }.get(outcome, "quiescent: nobody working, no mail left")
+        return label + spent
     return None
 
 

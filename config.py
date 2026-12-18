@@ -4,7 +4,8 @@ The neural-swarm-god agent writes control/swarm.yaml in this shape; the harness 
 
   agents    who is in the swarm: how to start each one, its model, its budget,
             what it is told, and which policies it has
-  swarm     how they connect: folders they share, and who starts at t=0
+  swarm     how they connect: folders they share, who starts at t=0, and the
+            whole swarm's token budget
   policies  named permissions, attached to agents: who an agent may start a
             conversation with (send) and which shared folders it may write
 
@@ -29,7 +30,7 @@ class Strict(BaseModel):
     )  # a typo is an error, never silently ignored
 
 
-class AgentConfig(BaseModel):
+class AgentConfig(Strict):
     id: Name
     command: list[str] = Field(min_length=1)  # starts an ACP agent: [neuralcode, --acp]
     model: str
@@ -52,6 +53,9 @@ class SwarmSettings(Strict):
     start: list[Name] | None = Field(
         None, min_length=1
     )  # who gets a prompt at t=0; default: everyone
+    # Tokens the whole swarm may use. Default: the agents' budgets added up. Set it lower and
+    # the agents share a pool: each still has its own limit, and all of them stop at this one.
+    budget_tokens: int | None = Field(None, gt=0)
 
 
 class Policy(Strict):
@@ -106,6 +110,13 @@ def grants(config):
             "write": [f for f in config.swarm.shared if f in write],
         }
     return out
+
+
+def total_budget(config):
+    """Tokens the whole swarm may use: swarm.budget_tokens, or every agent's budget added up."""
+    if config.swarm.budget_tokens is not None:
+        return config.swarm.budget_tokens
+    return sum(a.budget_tokens for a in config.agents)
 
 
 def starters(config):
