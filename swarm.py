@@ -265,6 +265,7 @@ class Agent:
                 "tool_call",
                 call=update.get("toolCallId"),
                 title=update.get("title"),
+                kind=update.get("kind"),
                 input=update.get("rawInput"),
             )
         elif kind == "tool_call_update" and update.get("status") in (
