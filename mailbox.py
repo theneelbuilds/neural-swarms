@@ -82,22 +82,22 @@ def send(args, call):
     if not text.strip():
         return "The message is empty.", True
     try:  # the harness keeps this up to date: who is busy, who may message whom
-            status = json.loads(args.status.read_text())
-        except (OSError, ValueError):
-            status = {}
-        mine = status.get(args.me)
-        if mine and to not in mine.get("may_send", [to]) and to not in mine.get("may_reply", []):
-            allowed = ", ".join(mine.get("may_send", [])) or "nobody"
-            return (f"Not allowed: your policies don't let you start a conversation with {to}. You may start one with: "
-                    f"{allowed}. You can also reply (once) to a message you got this turn, or to a request you haven't answered yet."), True
-        asking = bool(call.get("expect_reply")) and call.get("in_reply_to") is None
-        try:
-            seen = args.status.stat().st_mtime
-        except OSError:
-            seen = 0
-        if asking and mine is not None and (to in mine.get("waiting_on", []) or ASKED.get(to, 0) > seen):
-            return (f"You already asked {to} and are waiting for the answer. Don't ask again: END YOUR TURN now - "
-                    f"you'll be woken when {to} answers. (To add something, send a note: expect_reply=false.)"), True
+        status = json.loads(args.status.read_text())
+    except (OSError, ValueError):
+        status = {}
+    mine = status.get(args.me)
+    if mine and to not in mine.get("may_send", [to]) and to not in mine.get("may_reply", []):
+        allowed = ", ".join(mine.get("may_send", [])) or "nobody"
+        return (f"Not allowed: your policies don't let you start a conversation with {to}. You may start one with: "
+                f"{allowed}. You can also reply (once) to a message you got this turn, or to a request you haven't answered yet."), True
+    asking = bool(call.get("expect_reply")) and call.get("in_reply_to") is None
+    try:
+        seen = args.status.stat().st_mtime
+    except OSError:
+        seen = 0
+    if asking and mine is not None and (to in mine.get("waiting_on", []) or ASKED.get(to, 0) > seen):
+        return (f"You already asked {to} and are waiting for the answer. Don't ask again: END YOUR TURN now - "
+                f"you'll be woken when {to} answers. (To add something, send a note: expect_reply=false.)"), True
     if len(text.encode()) > MAX_BYTES:
         return (
             f"Too long ({len(text.encode())} bytes, limit {MAX_BYTES}). Write it to a file and send the path.",
