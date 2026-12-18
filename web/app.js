@@ -732,7 +732,14 @@ function drawTimeline() {
   // with messages in the run, they are the story; file reads step back
   if (mail) arcs = `<g class="faded">${arcs}</g>`;
   arcs += mail;
-
+  names.forEach((n, i) => {  // a send the policies refused: it woke nobody
+    for (const r of S.agents[n].rejects) {
+      const px = x(r.ts), py = mid(i);
+      arcs += `<path class="reject" d="M${px - 4} ${py - 4} l8 8 m0 -8 l-8 8"><title>${esc(r.why)}</title></path>`;
+    }
+    const cut = S.agents[n].cut;  // out of budget: stopped here
+    if (cut) arcs += `<line class="cut" x1="${x(cut)}" x2="${x(cut)}" y1="${top(i) + 4}" y2="${floor(i)}"><title>out of budget</title></line>`;
+  });
   const live = !S.final
     ? `<line class="tl-now" x1="${x(now)}" x2="${x(now)}" y1="0" y2="${H - 26}"/>`
     : "";
@@ -991,6 +998,8 @@ function appendEvent(ctx, e, replay = false) {
     }
     case "completion": if (e.how !== "reply") note("permission", `· your [${e.request}] to ${esc(e.by)}: <b>${esc(e.how)}</b> - ${esc(e.why)}`); break;
     case "message_rejected": note("error", `✉ rejected (to ${esc(e.to ?? "?")}): ${esc(e.reason)}`); break;
+    case "budget_warning": note("permission", `⚠ used 80% of its budget (${k(e.tokens)} of ${k(e.budget)} tokens)`); break;
+    case "budget_exhausted": note("error", `■ out of budget: ${k(e.tokens)} of ${k(e.budget)} tokens - stopped`); break;
     case "turn_end": note("sleep", `… ended turn ${e.turn} · asleep until a message arrives`); break;
     case "agent_done": note("done", `✓ finished (${esc(e.stop)}) · ${e.turns || 1} turns · ${k(e.tokens || 0)} tokens`); break;
     case "agent_error":
