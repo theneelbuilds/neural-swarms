@@ -8,3 +8,12 @@ wheels/
 
 # Virtual environments
 .venv
+
+# Tool caches
+.ruff_cache/
+.pytest_cache/
+
+# Swarm runtime state
+runs/
+control/requests/
+control/supervisor.alive
