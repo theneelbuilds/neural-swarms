@@ -2,19 +2,23 @@
 
 The neural-swarm-god agent writes control/swarm.yaml in this shape; the harness will read it. Two parts:
 
-    agents  who is in the swarm: how to start each one, its model, its budget and what it is told
+    agents   who is in the swarm: how to start each one, its model, its budget and what it is told
 
-    swarm  how they connect: shared folders, teams, who talks to whom (empty for now - it grows as the tutorial does)
+    swarm   how they connect: for now, folders they all share
+              (teams and who talks to whom come later)
 """
 
 from pathlib import Path
+from typing import Annotated
 
 import yaml
 from pydantic import BaseModel, Field, model_validator
 
+Name = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]*$")]  # also a folder name
+
 
 class AgentConfig(BaseModel):
-    id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]*$")  # also a folder name later
+    id: Name
     command: list[str] = Field(min_length=1)  # starts an ACP agent: [neuralcode, --acp]
     model: str
     budget_tokens: int = Field(gt=0)
@@ -29,7 +33,9 @@ class AgentConfig(BaseModel):
 
 
 class SwarmSettings(BaseModel):
-    pass
+    shared: list[
+        Name
+    ] = []  # folders every agent can read and write: runs/<id>/shared/<name>/
 
 
 class SwarmConfig(BaseModel):
