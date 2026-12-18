@@ -13,6 +13,7 @@ from collections import Counter
 from pathlib import Path
 
 from pydantic import ValidationError
+from yaml import YAMLError
 
 from config import Caps, SwarmConfig, load
 
@@ -56,8 +57,16 @@ def main():
     parser.add_argument("--max-tokens", type=int, default=Caps().max_total_tokens)
     args = parser.parse_args()
 
+    config: SwarmConfig | None = None
+    problems: list[str] = []
     try:
         config = load(args.file)
+    except FileNotFoundError:
+        problems = [f"{args.file}: file does not exist"]
+    except OSError as broken:
+        problems = [f"{args.file}: {broken}"]
+    except YAMLError as broken:
+        problems = [f"{args.file}: invalid YAML: {broken}"]
     except ValidationError as broken:
         # Same one-line-per-problem shape as ours, e.g. "agents.1.budget_tokens: ..."
         problems = [
@@ -65,12 +74,14 @@ def main():
             for e in broken.errors()
         ]
     else:
+        assert config is not None
         caps = Caps(max_agents=args.max_agents, max_total_tokens=args.max_tokens)
         problems = validate(config, caps, base=Path(args.file).parent)
 
     if problems:
         print("\n".join(problems))
         sys.exit(1)
+    assert config is not None
     print(
         f"OK: {len(config.agents)} agents, {sum(a.budget_tokens for a in config.agents):,} tokens"
     )
