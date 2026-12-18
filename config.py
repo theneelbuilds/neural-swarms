@@ -1,6 +1,6 @@
 """What a swarm is, written down.
 
-The God agent writes control/swarm.yaml in this shape; the harness will read it. Two parts:
+The neural-swarm-god agent writes control/swarm.yaml in this shape; the harness will read it. Two parts:
 
     agents  who is in the swarm: how to start each one, its model, its budget and what it is told
 
@@ -40,7 +40,7 @@ class SwarmConfig(BaseModel):
 
 
 class Caps(BaseModel):
-    """Set by yyou when the harness starts. The God agent con't raise them."""
+    """Set by you when the harness starts. The neural-swarm-god agent can't raise them."""
 
     max_agents: int = 8
     max_total_tokens: int = 2_000_000
