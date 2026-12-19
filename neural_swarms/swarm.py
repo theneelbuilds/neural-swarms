@@ -41,8 +41,8 @@ from pathlib import Path
 from pydantic import ValidationError
 from yaml import YAMLError
 
-from config import Caps, grants, load, starters, total_budget
-from validate import validate
+from .config import Caps, grants, load, starters, total_budget
+from .validate import validate
 
 ROOT = Path(__file__).resolve().parent
 RUNS = ROOT / "runs"
@@ -269,7 +269,7 @@ def supervisor_url():
 
 def up(port=8642):
     """Start the web view, then a harness for every launch request. Ctrl-C to quit (runs keep going)."""
-    import web
+    from . import web
 
     REQUESTS.mkdir(parents=True, exist_ok=True)
     url = web.serve(port)
@@ -511,7 +511,11 @@ class Agent:
             self.pending.clear()
 
     async def read_lines(self):
-        async for raw in self.proc.stdout:
+        assert self.proc is not None
+        stdout = self.proc.stdout
+        if stdout is None:
+            return
+        async for raw in stdout:
             message = json.loads(raw)
             if "method" not in message:  # an answer to one of our requests
                 future = self.pending.pop(message["id"], None)
@@ -683,7 +687,7 @@ class PostOffice:
         rights, generations below it, and budget (taken out of the creator's)."""
         template = self.templates.get(envelope.get("spawn"))
         name, task = envelope.get("name") or "", str(envelope.get("task") or "").strip()
-        grant = self.grants[parent.id].get("spawn")
+        grant: dict | None = self.grants[parent.id].get("spawn")
         cost = template["budget_tokens"] if template else 0
         left = parent.budget - parent.tokens
         why = (
