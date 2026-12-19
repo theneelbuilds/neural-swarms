@@ -62,7 +62,7 @@ from .sandbox import wrap as sandbox_wrap
 from .validate import main as validate_cli
 from .validate import validate
 
-ROOT = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parent
 
 
 # ---------------------------------------------------------------- the log
@@ -514,7 +514,7 @@ def ensure_supervisor(wait=5.0):
     except OSError:
         return None
     env = dict(os.environ)
-    parent = str(ROOT.parent)
+    parent = str(HERE.parent)
     env["PYTHONPATH"] = parent + (
         os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
     )
@@ -601,30 +601,6 @@ def up(port=8642):
         signal.signal(signal.SIGTERM, handed_term)
         HEARTBEAT.unlink(missing_ok=True)
         lock.close()
-
-
-def down():
-    """Stop the supervisor (and its web view). Running harnesses keep going."""
-    data = read_heartbeat()
-    pid = data.get("pid")
-    if not pid:
-        HEARTBEAT.unlink(missing_ok=True)
-        print("supervisor isn't running")
-        return
-    try:
-        os.kill(int(pid), signal.SIGTERM)
-    except (ProcessLookupError, ValueError, PermissionError):
-        HEARTBEAT.unlink(missing_ok=True)
-        print("supervisor isn't running")
-        return
-    for _ in range(50):
-        try:
-            os.kill(int(pid), 0)
-        except (ProcessLookupError, PermissionError):
-            break
-        time.sleep(0.05)
-    HEARTBEAT.unlink(missing_ok=True)
-    print("supervisor down")
 
 
 # ---------------------------------------------------------------- the harness
@@ -729,7 +705,7 @@ class Agent:
             None  # the environment's name, if the swarm has one (set by the PostOffice)
         )
         self.relay = (
-            self.folder / ".environment"
+            self.cwd / ".environment"
         )  # its relay (envlink.py) passes requests through here
         (run / "logs").mkdir(exist_ok=True)
         self.stderr = open(run / "logs" / f"{self.id}.stderr", "w")  # noqa: SIM115 - the agent's own complaints
@@ -813,7 +789,7 @@ class Agent:
             "command": sys.executable,
             "env": [],
             "args": [
-                str(ROOT / "mailbox.py"),
+                str(HERE / "mailbox.py"),
                 "--me",
                 self.id,
                 "--outbox",
@@ -1018,10 +994,9 @@ class Agent:
             log(self.db, self.id, "text", text=self.line)
         self.line = ""
 
-
-def cancel(self):
-    """Stop the turn it is in (the post office kills it after a grace period if it doesn't)."""
-    self.send({"method": "session/cancel", "params": {"sessionId": self.session}})
+    def cancel(self):
+        """Stop the turn it is in (the post office kills it after a grace period if it doesn't)."""
+        self.send({"method": "session/cancel", "params": {"sessionId": self.session}})
 
 
 # The `claude` CLI's built-in tools a swarm agent needs. Its scheduling and notification tools
@@ -1047,7 +1022,7 @@ class ClaudeAgent(Agent):
         )
         self.usage = {"prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0}
         self.decisions = (
-            self.folder / ".permissions.jsonl"
+            self.cwd / ".permissions.jsonl"
         )  # the mailbox's approve answers, to log
         self.decided = 0
         roots = write_roots(
@@ -2663,6 +2638,176 @@ def status(run_id):
     return f"running ({done}/{types.count('agent_start')} agents done)"
 
 
+def summary(run_id):
+    """What happened in a run, for a person or an agent: state, outcome, each agent, cost, last words."""
+    run = RUNS / run_id
+    out = {
+        "id": run_id,
+        "state": "waiting",
+        "url": f"{supervisor_url()}/#/run/{run_id}" if supervisor_url() else None,
+    }
+    path = run / "events.db"
+    if not path.exists():
+        return out
+    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    agents, last_words, errors = {}, {}, []
+    out["state"] = "running"
+    for who, type_, data in db.execute(
+        "select agent, type, data from events order by id"
+    ):
+        data = json.loads(data)
+        if type_ == "agent_start":
+            agents.setdefault(who, {"id": who, "state": "working"})
+        elif type_ == "turn_start":
+            last_words[who] = []
+        elif type_ == "text" and who:
+            last_words.setdefault(who, []).append(data["text"])
+        elif type_ == "agent_done":
+            agents.setdefault(who, {"id": who}).update(
+                state="done",
+                stop=data["stop"],
+                tokens=data.get("tokens"),
+                cost=data.get("cost"),
+            )
+        elif type_ == "agent_error":
+            agents.setdefault(who, {"id": who}).update(
+                state="failed", error=data["error"]
+            )
+            errors.append(who)
+        elif type_ == "project_changes":
+            out["project"] = data
+        elif type_ == "run_done":
+            out.update(
+                state="finished",
+                outcome=data.get("outcome")
+                or ("stopped" if data["stopped"] else "quiescent"),
+                tokens=data.get("tokens"),
+                cost=data.get("cost"),
+            )
+    if out["state"] == "finished" and errors and out["outcome"] == "quiescent":
+        out["outcome"] = "finished with errors"
+    for agent in agents.values():
+        words = "\n".join(last_words.get(agent["id"], [])).strip()
+        agent["last_words"] = words[-1500:]
+    out["agents"] = list(agents.values())
+    return out
+
+
+def wait(run_id, timeout=240):
+    """Block until the run finishes or timeout seconds pass (0: just look). Returns (exit code, summary).
+
+    0 finished cleanly · 1 finished badly (stopped, out of budget, an agent failed) · 2 no such run ·
+    124 still running: call again."""
+    if not (RUNS / run_id).is_dir() or "/" in run_id:
+        return 2, {"id": run_id, "state": "unknown", "error": f"no run named {run_id}"}
+    deadline = time.time() + timeout
+    while True:
+        info = summary(run_id)
+        if info["state"] == "finished":
+            return (0 if info["outcome"] == "quiescent" else 1), info
+        if time.time() >= deadline:
+            return 124, info
+        time.sleep(1)
+
+
+def show(info):
+    """A summary, for people."""
+    lines = [
+        f"{info['id']}: {info['state']}"
+        + (f" ({info['outcome']})" if info.get("outcome") else "")
+    ]
+    if info.get("cost") is not None:
+        lines[0] += f" · {info.get('tokens') or 0:,} tokens · ${info['cost']:.3f}"
+    for agent in info.get("agents", []):
+        how = agent.get("stop") or agent.get("error") or agent["state"]
+        lines.append(f"  {agent['id']}: {how}")
+        if info["state"] == "finished" and agent.get("last_words"):
+            lines += [
+                "    │ " + line for line in agent["last_words"].splitlines()[-12:]
+            ]
+    changes = info.get("project")
+    if changes:
+        changed = (
+            [("+", f) for f in changes["added"]]
+            + [("~", f) for f in changes["modified"]]
+            + [("-", f) for f in changes["deleted"]]
+        )
+        lines.append(
+            f"  changed in {changes['path']}:"
+            if changed
+            else f"  nothing changed in {changes['path']}"
+        )
+        lines += [f"    {mark} {f}" for mark, f in changed]
+    if info.get("url"):
+        lines.append(f"  {info['url']}")
+    return "\n".join(lines)
+
+
+def init():
+    """Install the neural-swarm-god skill for Claude Code and neural-code, and check what a swarm needs."""
+    skill = HERE / "skill" / "neural-swarm-god"
+    for skills in (
+        Path.home() / ".claude" / "skills",
+        Path.home() / ".agents" / "skills",
+    ):
+        target = skills / "neural-swarm-god"
+        if target.is_symlink() and target.resolve() == skill.resolve():
+            print(f"✓ skill: {target}")
+            continue
+        if target.exists() and not target.is_symlink():
+            if "name: neural-swarm-god" not in (target / "SKILL.md").read_text(
+                errors="replace"
+            ):
+                print(f"✗ {target} exists and isn't ours: left alone")
+                continue
+            shutil.rmtree(target)  # an older copy of ours
+        elif target.is_symlink():
+            target.unlink()  # a link to another copy of ours
+        skills.mkdir(parents=True, exist_ok=True)
+        target.symlink_to(
+            skill
+        )  # a link, not a copy: it stays the installed version's skill
+        print(f"✓ skill installed: {target} -> {skill}")
+    print(
+        f"✓ neuralcode: {shutil.which('neuralcode')}"
+        if shutil.which("neuralcode")
+        else "✗ neuralcode isn't installed: https://github.com/theneelbuilds/NeuralCode"
+    )
+    env = (
+        Path(os.environ.get("NEURALCODE_HOME", Path.home() / ".agents")).expanduser()
+        / "env"
+    )
+    found = agent_env(
+        keys=True
+    )  # what a neural-code agent will get: this environment, then that file
+    missing = [
+        line
+        for line in ("BASE_URL=https://openrouter.ai/api/v1", "API_KEY=...")
+        if not found.get(line.split("=")[0])
+    ]
+    print(
+        f"✗ neural-code's API settings: put {' and '.join(missing)} in {env}"
+        if missing
+        else "✓ neural-code's API settings: found"
+    )
+    print(f"✓ runs will live in {HOME}")
+    print(
+        "Now open Claude Code (or neural-code) in a project and ask it to use a swarm."
+    )
+
+
+def down():
+    beat = read_heartbeat()
+    if not beat or "pid" not in beat:
+        print("no supervisor is running")
+        return
+    try:
+        os.kill(beat["pid"], signal.SIGTERM)
+    except ProcessLookupError:
+        HEARTBEAT.unlink(missing_ok=True)
+    print("supervisor stopped (running swarms keep going)")
+
+
 def ls():
     for run in sorted(RUNS.glob("*/"), key=lambda p: p.stat().st_mtime):
         print(f"{run.name:40} {status(run.name)}")
@@ -2733,78 +2878,6 @@ def report_wait(run_id, run, data):
             print(f"  {how:7} {rel}")
     else:
         print(f"\nNo files changed in {project}.")
-
-
-def wait(run_id, timeout=None):
-    """Wait until the run has finished; print what happened. Returns 0 when finished,
-    1 if there is no such run, 124 if timeout passed and it is still running."""
-    run = RUNS / run_id
-    if not run.is_dir():
-        print(f"no run named {run_id}", file=sys.stderr)
-        return 1
-    started = time.monotonic()
-    while True:
-        db_path = run / "events.db"
-        if db_path.exists():
-            try:
-                db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-                try:
-                    row = db.execute(
-                        "select data from events where type = 'run_done'"
-                        " order by id desc limit 1"
-                    ).fetchone()
-                finally:
-                    db.close()
-            except sqlite3.Error:
-                row = None
-            if row:
-                report_wait(run_id, run, json.loads(row[0]))
-                return 0
-        if timeout is not None and time.monotonic() - started >= timeout:
-            print(
-                f"{run_id} is still running (waited {timeout:g}s; "
-                f"run `neural-swarm wait {run_id}` again)"
-            )
-            return 124
-        time.sleep(0.2)
-
-
-def init():
-    """Link the neural-swarm-god skill for Claude Code and neural-code."""
-    name = "neural-swarm-god"
-    skill = Path("skills") / name
-    candidates = [
-        ROOT / skill,
-        ROOT.parent / ".agents" / skill,
-        Path.cwd() / ".agents" / skill,
-    ]
-    source = next(
-        (p.resolve() for p in candidates if (p / "SKILL.md").is_file()),
-        None,
-    )
-    if source is None:
-        sys.exit(
-            f"can't find the {name} skill (looked in {ROOT.parent / '.agents' / skill})"
-        )
-    neural_home = Path(
-        os.environ.get("NEURALCODE_HOME", Path.home() / ".agents")
-    ).expanduser()
-    targets = [
-        Path.home() / ".claude" / "skills" / name,
-        neural_home / "skills" / name,
-    ]
-    for target in targets:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if target.is_symlink():
-            if target.resolve() == source:
-                print(f"already linked {target}")
-                continue
-            target.unlink()
-        elif target.exists():
-            print(f"already exists (left it alone): {target}")
-            continue
-        target.symlink_to(source, target_is_directory=True)
-        print(f"linked {target} -> {source}")
 
 
 # ---------------------------------------------------------------- the CLI
@@ -2878,7 +2951,7 @@ def main():
             )
         print(f"or in the terminal: neural-swarm watch {run_id}", file=sys.stderr)
     elif args.command == "wait":
-        code = wait(args.id, args.timeout)
+        code, info = wait(args.id, args.timeout)
         if code:
             sys.exit(code)
     elif args.command == "watch":
