@@ -21,7 +21,8 @@ LOG = HOME / "supervisor.log"
 COMMANDS = [
     c.strip()
     for c in os.environ.get(
-        "NEURAL_SWARMS_COMMANDS", "neuralcode,claude-agent-acp,codex-acp,opencode"
+        "NEURAL_SWARMS_COMMANDS",
+        "neuralcode,claude-agent-acp,codex-acp,opencode,claude,codex",
     ).split(",")
     if c.strip()
 ]
