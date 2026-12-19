@@ -1,25 +1,29 @@
 """The swarm harness: launch a swarm, get an ID, follow it.
 
-  neural-swarm up                         the supervisor + web view at http://localhost:8642
-  neural-swarm launch swarm.yaml          validate, ask the supervisor to start it, print its ID
-  neural-swarm launch - < swarm.yaml      read the swarm file from stdin
-  neural-swarm launch --project . ...     let agents with `write: [project]` edit your folder
-  neural-swarm wait <id>                  wait for the run to finish and report what happened
+  neural-swarm init                       install the neural-swarm-god skill for Claude Code and neural-code
+  neural-swarm providers                  set up the agents you have: logins and API keys (see providers.py)
+  neural-swarm validate swarm.yaml        check a swarm file (or - for stdin)
+  neural-swarm launch swarm.yaml          validate, start it, print its ID (- reads the file from stdin)
+      --project .                         agents with `write: [project]` edit this folder directly
+  neural-swarm wait <id> [--timeout 240]  wait for it to finish, then print what happened (--json for agents)
   neural-swarm watch <id>                 stream what every agent is doing
   neural-swarm ls                         every run and how it's doing
   neural-swarm stop <id>                  stop a run
-  neural-swarm down                       stop the supervisor
-  neural-swarm init                       link the neural-swarm-god skill for Claude Code and neural-code
+  neural-swarm up | down                 the supervisor + web view at http://localhost:8642 (launch starts it for you)
 
-`launch` only drops a request in ~/.neural-swarms/requests/ and starts the supervisor in the
-background if none is running; the supervisor starts the harness for each request.
+Everything lives in ~/.neural-swarms (see home.py), never in your project.
+
+Why a supervisor? Whoever launches a swarm - you, or an agent like the neural-swarm-god -
+may be sandboxed, and child processes inherit a sandbox. So `launch` only drops a request
+in ~/.neural-swarms/requests/, and the supervisor - a background process outside any
+sandbox - starts the harness for it. If none is running, `launch` starts one.
 
 Agents talk with one tool, send_message (mailbox.py). To wait, an agent ends
 its turn; the PostOffice below wakes it with a new prompt when mail arrives.
 The run ends when nobody is working and no mail is left.
 
-Everything a run does lands in ~/.neural-swarms/runs/<id>/events.db. The harness is the
-only writer; every view (watch now, tmux and the web later) just reads it.
+Everything a run does lands in runs/<id>/events.db. The harness is the only
+writer; every view (watch, wait, the web page) just reads it.
 
 Also usable from Python:  from neural_swarms.swarm import launch;  run_id = launch("swarm.yaml")
 """
@@ -44,6 +48,7 @@ from typing import Any, cast
 from pydantic import ValidationError
 from yaml import YAMLError
 
+from . import providers
 from .config import PROJECT, Caps, grants, load, starters, total_budget
 from .home import HEARTBEAT, HOME, LOCK, LOG, REQUESTS, RUNS
 from .permissions import respond
@@ -129,27 +134,38 @@ def files_changed(baseline, root):
     return out
 
 
-def launch(path, caps=None, project=None):
+def launch(path, caps=None, text=None, project=None):
     """Validate a swarm file, ask the supervisor to start it, return its ID.
 
     path may be a file, or "-" to read the YAML from stdin. project is the user's own
     folder (--project): agents whose policy grants `write: [project]` may edit it."""
     caps = caps or Caps()
-    if str(path) == "-":
-        path_obj = Path("-")
-        config = load(path_obj, text=sys.stdin.read())
-        base = None
-    else:
-        path_obj = Path(path)
-        config = load(path_obj)
-        base = path_obj.parent
-    problems = validate(config, caps, base=base)
+    text = path.read_text() if text is None else text
+    config = load(path, text)
+    problems = validate(
+        config, caps, base=path.parent if path.is_file() else None
+    ) + providers.problems(config)
+    project = Path(project).resolve() if project else None
+    writers = [i for i, g in grants(config).items() if PROJECT in g["write"]]
+    writers += [
+        t.id
+        for t in config.templates
+        if any(
+            PROJECT in (config.policies or {}).get(p).write
+            for p in t.policies or []
+            if (config.policies or {}).get(p)
+        )
+    ]
+    if project and not project.is_dir():
+        problems.append(f"--project {project}: no such folder")
+    elif project and project.is_relative_to(HOME):
+        problems.append(f"--project {project}: that's inside {HOME}")
+    if writers and not project:
+        problems.append(
+            f"{', '.join(writers)} may write the project, but no --project was given"
+        )
     if problems:
         raise ValueError("\n".join(problems))
-    if project is not None:
-        project = Path(project).expanduser().resolve()
-        if not project.is_dir():
-            raise ValueError(f"--project {project} is not a folder")
 
     run_id = f"{config.name}-{secrets.token_hex(2)}"
     run = RUNS / run_id
@@ -160,7 +176,7 @@ def launch(path, caps=None, project=None):
         folder.mkdir(parents=True)
 
     # Freeze what was launched: prompt files are read now, so later edits to
-    # the swarm file can't change a run that already started. Every prompt also gets
+    # control/ can't change a run that already started. Every prompt also gets
     # told where things are - paths only exist once the run does.
     frozen = config.model_dump()
     can = frozen["grants"] = grants(
@@ -170,31 +186,31 @@ def launch(path, caps=None, project=None):
     frozen["budget_tokens"] = total_budget(config)  # the whole swarm's
     frozen["max_agents"] = caps.max_agents  # spawned agents count too
     frozen["project"] = str(project) if project else None
-    if project:
-        frozen["project_baseline"] = snapshot_files(project)
+    if project:  # what it looked like before, to tell what the swarm changed
+        (run / "project.json").write_text(
+            json.dumps({"path": str(project), "before": manifest(project)})
+        )
     for template, spec in zip(config.templates, frozen["templates"]):
-        spec["cwd"] = frozen["project"]
         if template.prompt_file:  # created later, from what the file said now
             spec["prompt"], spec["prompt_file"] = (
-                ((base or Path(".")) / template.prompt_file).read_text(),
+                (path.parent / template.prompt_file).read_text(),
                 None,
             )
-        if (
-            config.environment
-        ):  # a file named relative to the swarm file runs from where it is now
-            frozen["environment"]["command"] = [
-                str((path.parent / part).resolve())
-                if i and (path.parent / part).is_file()
-                else part
-                for i, part in enumerate(config.environment.command)
-            ]
-            (run / "environment").mkdir()
+    if (
+        config.environment
+    ):  # a file named relative to the swarm file runs from where it is now
+        frozen["environment"]["command"] = [
+            str((path.parent / part).resolve())
+            if i and (path.parent / part).is_file()
+            else part
+            for i, part in enumerate(config.environment.command)
+        ]
+        (run / "environment").mkdir()
     menu = {t["id"]: t for t in frozen["templates"]}
     ids = [a.id for a in config.agents]
     for agent, spec in zip(config.agents, frozen["agents"]):
-        spec["cwd"] = frozen["project"]
         if agent.prompt_file:
-            spec["prompt"] = ((base or Path(".")) / agent.prompt_file).read_text()
+            spec["prompt"] = (path.parent / agent.prompt_file).read_text()
             spec["prompt_file"] = None
         spec["prompt"] = (
             spec["prompt"].rstrip()
@@ -212,6 +228,7 @@ def launch(path, caps=None, project=None):
             )
             + in_the_world(config.environment and config.environment.name)
         )
+        spec["cwd"] = str(project) if PROJECT in can[agent.id]["write"] else None
         (run / "agents" / agent.id).mkdir(parents=True)
         spec["adapter"] = adapter_of(
             agent.command
@@ -225,14 +242,19 @@ def launch(path, caps=None, project=None):
             project=spec["cwd"],
         )
     (run / "swarm.json").write_text(json.dumps(frozen, indent=2))
+    (run / "swarm.yaml").write_text(text)  # exactly what was launched
 
     REQUESTS.mkdir(parents=True, exist_ok=True)
-    (REQUESTS / f"{run_id}.json").write_text(json.dumps({"id": run_id}))
+    request = REQUESTS / f".{run_id}.tmp"
+    request.write_text(json.dumps({"id": run_id}))
+    request.rename(
+        REQUESTS / f"{run_id}.json"
+    )  # the supervisor never sees half a request
     ensure_supervisor()
     return run_id
 
 
-def hiding(run, me, can, private):
+def hiding(run, can, private=False):
     """What an agent may not read, and what it may read in there anyway. All of ~/.neural-swarms
     is hidden - other runs, launch requests, and in its own run the event log, the other agents'
     homes (their transcripts) and settings, the launched file with everyone's prompts - except
@@ -240,10 +262,11 @@ def hiding(run, me, can, private):
     reads. Hiding whole folders, not a list of files, also covers agents spawned later."""
     run = Path(run).resolve()
     readable = [] if private else [run / "agents"]
-    readable += [run / "shared" / name for name in can.get("read", [])]
-    # Its own error log: the harness hands it over as stderr, and Node won't even start if it
-    # can't look at the file its stderr goes to.
-    readable.append(run / "logs" / f"{me}.stderr")
+    if private:
+        readable += [run / "shared" / name for name in can.get("read", [])]
+    else:
+        readable.append(run / "shared")
+    return [HOME.resolve() if HOME.resolve() in run.parents else run], readable
     return [HOME.resolve() if HOME.resolve() in run.parents else run], readable
 
 
@@ -263,7 +286,7 @@ def setup(run, me, command, can, private=False, project=None):
         *command[1:],
     ]  # the installed program, found now
     write, network = can["write"], can.get("network", True)
-    hide, readable = hiding(run, me, can, private)
+    hide, readable = hiding(run, can, private)
     if adapter_of(command) in SANDBOXED:
         return sandbox_wrap(
             command,
@@ -698,6 +721,7 @@ class Agent:
         self.grants = {}  # what it may do, expanded: the post office sets it (enrol); permissions are answered from it
         self.cwd = run / "agents" / self.id
         self.cwd.mkdir(parents=True, exist_ok=True)
+        self.folder = self.cwd  # alias used by some adapters and tests
         self.outbox = (
             self.cwd / ".outbox"
         )  # send_message writes here; only the harness reads it
@@ -760,6 +784,17 @@ class Agent:
                 env["TEMPERATURE"] = str(self.spec["temperature"])
             if self.spec.get("effort"):
                 env["REASONING_EFFORT"] = self.spec["effort"]
+        saved = providers.keys(
+            kind
+        )  # what you saved for it wins over what's in the environment...
+        if (
+            saved
+        ):  # ...including the variables its program would prefer to the saved one
+            env = {
+                k: v
+                for k, v in env.items()
+                if k not in ("CODEX_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+            } | saved
         self.proc = await asyncio.create_subprocess_exec(
             *command,
             cwd=self.cwd,
@@ -781,7 +816,7 @@ class Agent:
             login = auth_method(started.get("authMethods"), env)
             if not login:
                 raise RuntimeError(
-                    "codex-acp needs OPENAI_API_KEY or CODEX_API_KEY in the environment"
+                    "codex-acp needs OPENAI_API_KEY: run `neural-swarm providers add codex-acp`"
                 )
             await self.request("authenticate", {"methodId": login})
         mailbox = {
@@ -921,6 +956,7 @@ class Agent:
                     self.cwd,
                     roots,
                     self.grants.get("network", False),
+                    self.world,
                 )
                 log(self.db, self.id, "permission", **what)
                 self.send({"id": message["id"], "result": result})
@@ -1071,7 +1107,10 @@ class ClaudeAgent(Agent):
             self.mcp,
             "--strict-mcp-config",
             "--allowedTools",
-            "mcp__swarm__send_message,mcp__swarm__spawn_agent",
+            "mcp__swarm__send_message,mcp__swarm__spawn_agent"
+            + (
+                f",mcp__{self.world}" if self.world else ""
+            ),  # every tool of the environment
             "--permission-mode",
             "default",
             "--permission-prompt-tool",
@@ -2348,6 +2387,16 @@ class PostOffice:
                             "environment_error",
                             error=f"{type(failure).__name__}: {failure}",
                         )
+                        errors = self.folder / "logs" / f"{self.env_name}.stderr"
+                        said = (
+                            errors.read_text(errors="replace").strip().splitlines()
+                            if errors.exists()
+                            else []
+                        )
+                        why = f"the `{self.env_name}` environment didn't start: {said[-1] if said else failure}"
+                        for agent in list(self.agents.values()):
+                            if agent.state != "failed":
+                                self.fail(agent, why)
                         return
 
         await asyncio.gather(
@@ -2744,7 +2793,7 @@ def show(info):
 
 
 def init():
-    """Install the neural-swarm-god skill for Claude Code and neural-code, and check what a swarm needs."""
+    """Install the neural-swarm-god skill for Claude Code and neural-code, and show which providers are set up."""
     skill = HERE / "skill" / "neural-swarm-god"
     for skills in (
         Path.home() / ".claude" / "skills",
@@ -2768,28 +2817,9 @@ def init():
             skill
         )  # a link, not a copy: it stays the installed version's skill
         print(f"✓ skill installed: {target} -> {skill}")
-    print(
-        f"✓ neuralcode: {shutil.which('neuralcode')}"
-        if shutil.which("neuralcode")
-        else "✗ neuralcode isn't installed: https://github.com/theneelbuilds/NeuralCode"
-    )
-    env = (
-        Path(os.environ.get("NEURALCODE_HOME", Path.home() / ".agents")).expanduser()
-        / "env"
-    )
-    found = agent_env(
-        keys=True
-    )  # what a neural-code agent will get: this environment, then that file
-    missing = [
-        line
-        for line in ("BASE_URL=https://openrouter.ai/api/v1", "API_KEY=...")
-        if not found.get(line.split("=")[0])
-    ]
-    print(
-        f"✗ neural-code's API settings: put {' and '.join(missing)} in {env}"
-        if missing
-        else "✓ neural-code's API settings: found"
-    )
+    print("\nproviders (set one up with `neural-swarm providers`):")
+    providers.show()
+    print()
     print(f"✓ runs will live in {HOME}")
     print(
         "Now open Claude Code (or neural-code) in a project and ask it to use a swarm."
@@ -2891,6 +2921,7 @@ def main():
     commands.add_parser("up").add_argument("--port", type=int, default=8642)
     commands.add_parser("down")
     commands.add_parser("init")
+    commands.add_parser("providers", add_help=False)  # its own parser: see providers.py
     p = commands.add_parser("validate")
     p.add_argument("file", help="a swarm file, or - to read it from stdin")
     p.add_argument("--max-agents", type=int, default=Caps().max_agents)
@@ -2909,6 +2940,17 @@ def main():
     commands.add_parser("ls")
     commands.add_parser("stop").add_argument("id")
     commands.add_parser("run").add_argument("id")  # what the supervisor starts
+    if sys.argv[1:2] == ["validate"]:
+        from .validate import main as check
+
+        return check(sys.argv[2:])
+    if sys.argv[1:2] == ["providers"]:
+        try:
+            return providers.main(sys.argv[2:], lambda: agent_env(keys=True))
+        except (KeyboardInterrupt, EOFError):
+            sys.exit("\nstopped")
+        except (ValueError, PermissionError) as broken:
+            sys.exit(str(broken))
     args = parser.parse_args()
 
     if args.command == "up":

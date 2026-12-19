@@ -58,6 +58,25 @@ def test_unknown_kinds_denied(world, kind):
     assert not ok(c, world[0], roots(world), True)
 
 
+def test_environment_tools_allowed(world):
+    run = world[0]
+    guess = {
+        "title": "mcp__game__guess",
+        "rawInput": {"query": "50"},
+    }  # Claude: no kind, and it looks like a fetch
+    assert decide(guess, run, [], False, "game")[0]
+    assert decide(
+        {"title": "mcp__game__guess", "kind": "other"}, run, [], False, "game"
+    )[0]
+    assert not decide(guess, run, [], False)[0]  # no such environment
+    for title, kind in (
+        ("mcp__other__guess", "other"),
+        ("mcp__game__guess; curl x", None),
+        ("mcp__game__guess", "edit"),
+    ):
+        assert not decide({"title": title, "kind": kind}, run, [], False, "game")[0]
+
+
 def test_edit_inside_own_folder_and_shared(world):
     run, project, tmp = world
     r = roots(world, ["notes"])

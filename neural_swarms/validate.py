@@ -15,6 +15,7 @@ from pathlib import Path
 from pydantic import ValidationError
 from yaml import YAMLError
 
+from . import providers
 from .config import (
     PROJECT,
     Caps,
@@ -338,6 +339,10 @@ def main(args=None):
         problems = validate(
             config, caps, base=None if text is not None else Path(args.file).parent
         )
+        try:
+            problems += providers.problems(config)
+        except ValueError as broken:
+            problems.append(str(broken))
 
     if problems:
         print("\n".join(problems))

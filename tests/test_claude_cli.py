@@ -16,6 +16,19 @@ from neural_swarms.swarm import HERE, ClaudeAgent, agent_for
 # ---------------------------------------------------------------- approve, in the mailbox
 
 
+def test_environment_tools_need_no_asking(tmp_path, monkeypatch):
+    agent, _, calls = make_agent(tmp_path, monkeypatch)
+    agent.world = "game"
+
+    async def go():
+        await agent.open()
+        await agent.prompt("play")
+
+    asyncio.run(go())
+    args = json.loads(calls.read_text().splitlines()[0])["args"]
+    assert "mcp__game" in args[args.index("--allowedTools") + 1].split(",")
+
+
 def mailbox(tmp_path, *extra):
     folder = tmp_path / "agents" / "me"
     folder.mkdir(parents=True)

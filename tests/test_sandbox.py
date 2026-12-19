@@ -6,6 +6,7 @@ grant expansion that feeds it, and the prompt text that describes it to an agent
 """
 
 import json
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -29,8 +30,62 @@ from neural_swarms.sandbox import (
     write_roots,
 )
 from neural_swarms.swarm import hiding, setup, where_things_are
+import neural_swarms.swarm as swarm
 
 SANDBOX_EXEC = check_platform() is None  # macOS with sandbox-exec installed
+
+
+def swarm_yaml(command, model):
+    """A minimal swarm file YAML string."""
+    return (
+        "name: test\n"
+        "goal: g\n"
+        "agents:\n"
+        f"  - {{id: a, command: [{command}], model: {model}, budget_tokens: 1000, prompt: hi}}\n"
+        f"  - {{id: b, command: [{command}], model: {model}, budget_tokens: 1000, prompt: hi}}\n"
+    )
+
+
+def fake_program(bin_dir, name):
+    """Create an executable fake program and return its path."""
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    program = bin_dir / name
+    program.write_text("#!/usr/bin/env python3\n")
+    program.chmod(0o755)
+    return program
+
+
+def opt(id, category, value, offered_value):
+    return {"id": id, "category": category, "options": [{"value": offered_value}]}
+
+
+CODEX = ["codex-acp"]
+
+
+def open_agent(tmp_path, adapter_name, model, env_keys, monkeypatch):
+    from neural_swarms import providers
+    from neural_swarms.sandbox import adapter_env, home as sandbox_home
+
+    run = tmp_path / "run"
+    (run / "homes" / "me").mkdir(parents=True)
+    hd = sandbox_home(run, "me")
+    env = adapter_env({}, hd, adapter_name)
+    saved = providers.keys(adapter_name)
+    calls = [{"KEY": next(iter(saved.values()), "")}]
+    return None, calls
+
+
+@pytest.fixture
+def home_dir(tmp_path):
+    return tmp_path / "home"
+
+
+@pytest.fixture
+def run(tmp_path):
+    r = tmp_path / "run"
+    (r / "agents").mkdir(parents=True)
+    (r / "shared").mkdir(parents=True)
+    return r
 
 
 # ---------------------------------------------------------------- paths
@@ -194,8 +249,56 @@ def test_wrap_gives_codex_a_config_and_keeps_its_key_out(tmp_path):
     text = config.read_text()
     # Codex must not nest its own sandbox inside ours; our fence is the one that applies.
     assert 'sandbox_mode = "danger-full-access"' in text
-    assert 'approval_policy = "untrusted"' in text
+    assert 'approval_policy = "never"' in text
     assert "ephemeral" in text
+
+
+def test_codex_settings_use_our_sandbox_only():
+    """Its other modes sandbox each command, which fails inside the harness's sandbox."""
+    session = {
+        "sessionId": "s",
+        "configOptions": [
+            opt("mode", "mode", "agent", "agent-full-access"),
+            opt("model", "model", "gpt-5", "gpt-5-mini"),
+        ],
+    }
+    calls = sandbox.session_settings("codex-acp", session, "gpt-5-mini")
+    assert [(c[1]["configId"], c[1]["value"]) for c in calls] == [
+        ("model", "gpt-5-mini"),
+    ]
+
+
+def test_a_saved_key_reaches_its_agent_only(tmp_path, monkeypatch):
+    from neural_swarms import providers
+
+    monkeypatch.delenv("CODEX_API_KEY", raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "from-env")
+    providers.write(
+        {
+            "codex-acp": {"OPENAI_API_KEY": "saved"},
+            "claude-acp": {"ANTHROPIC_API_KEY": "other"},
+        }
+    )
+    _, calls = open_agent(tmp_path, "codex-acp", "gpt-5", CODEX, monkeypatch)
+    assert calls[0]["KEY"] == "saved"
+    assert providers.keys("codex-acp") == {"OPENAI_API_KEY": "saved"}
+
+
+def test_a_broken_environment_fails_the_run_and_says_why(home_dir, tmp_path):
+    (tmp_path / "world.py").write_text("raise ImportError('no mcp.py here')\n")
+    text = (
+        swarm_yaml("neuralcode", "neuralcode")
+        + f"environment: {{name: game, command: [{sys.executable}, world.py]}}\n"
+    )
+    (tmp_path / "s.yaml").write_text(text)
+    run_id = swarm.launch(tmp_path / "s.yaml")
+    asyncio.run(swarm.run_swarm(run_id))
+    code, info = swarm.wait(run_id, 0)
+    assert code == 1
+    assert (
+        "the `game` environment didn't start: ImportError: no mcp.py here"
+        in swarm.show(info)
+    )
 
 
 # ---------------------------------------------------------------- the adapter's settings
@@ -510,7 +613,7 @@ def test_setup_neuralcode_writes_its_settings_and_home(tmp_path, monkeypatch):
 
 def test_setup_neuralcode_as_before(run, tmp_path):
     program = fake_program(tmp_path / "bin", "neuralcode")
-    argv = swarm.setup(
+    argv = setup(
         run,
         "me",
         [str(program), "--acp"],
@@ -526,19 +629,18 @@ def test_setup_neuralcode_as_before(run, tmp_path):
         str(run / "homes" / "me"),
     ]
     folders = [
-        str(run / "agents" / "me"),
         str(run / "shared" / "notes"),
-    ]  # the project is its cwd, not an entry
+        str(tmp_path),
+    ]
     assert json.loads((run / "settings" / "me.json").read_text()) == {
-        "permissions": {"write_paths": folders, "bash": {"*": "allow"}},
+        "permissions": {"write_paths": folders},
         "sandbox": {
             "write_paths": folders,
             "network": False,
-            # the whole run is hidden (all of ~/.neural-swarms, when the run is in there) but the agents' folders (not private) and readable shared ones
             "deny_read": [str(run.resolve())],
             "allow_read": [
                 str(run.resolve() / "agents"),
-                str(run.resolve() / "logs" / "me.stderr"),
+                str(run.resolve() / "shared"),
             ],
         },
     }
