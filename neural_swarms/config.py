@@ -43,6 +43,9 @@ class AgentConfig(Strict):
     prompt: str | None = None  # what it is told first...
     prompt_file: str | None = None  # ...or a file holding it (relative to the yaml)
     policies: list[Name] | None = None  # names from the top-level policies
+    effort: str | None = (
+        None  # Claude Code / Codex only: how hard it thinks (low, medium, high, ...)
+    )
 
     @model_validator(mode="after")
     def one_prompt(self):
@@ -88,7 +91,9 @@ class SwarmConfig(Strict):
     ]  # becomes part of the run's folder name
     goal: str  # the problem, in the user's words
     agents: list[AgentConfig] = Field(min_length=1)
-    swarm: SwarmSettings = SwarmSettings()
+    swarm: SwarmSettings = Field(
+        default_factory=lambda: SwarmSettings(start=None, budget_tokens=None)
+    )
     policies: dict[Name, Policy] | None = None
     templates: list[
         AgentConfig

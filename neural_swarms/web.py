@@ -96,7 +96,7 @@ def inside(run_id, rel):
 
 
 class Handler(BaseHTTPRequestHandler):
-    def log_message(self, *args):
+    def log_message(self, format, *args):
         pass  # keep the supervisor's terminal for the supervisor
 
     def send(self, body, kind="application/json", status=200):

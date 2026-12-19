@@ -26,6 +26,7 @@ from .config import (
     total_budget,
 )
 from .home import COMMANDS
+from .sandbox import SANDBOXED, adapter, check_platform
 
 
 def validate(
@@ -74,28 +75,39 @@ def validate(
             problems.append(
                 f"{agent.id}: command '{agent.command[0]}' is not installed"
             )
-            if agent.prompt_file and base is None:
+        elif adapter(agent.command) in SANDBOXED and check_platform():
+            problems.append(f"{agent.id}: {check_platform()}")
+        if agent.prompt_file:
+            if base is None:
                 problems.append(
                     f"{agent.id}: prompt_file needs a swarm file on disk; put the prompt inline"
                 )
-            elif agent.prompt_file and base is not None and not (
-                base / agent.prompt_file
-            ).is_file():
+            elif not (base / agent.prompt_file).is_file():
                 problems.append(
                     f"{agent.id}: prompt_file {agent.prompt_file} does not exist"
                 )
+        if agent.effort and adapter(agent.command) not in SANDBOXED:
+            problems.append(
+                f"{agent.id}: effort is only for Claude Code and Codex agents"
+            )
 
     problems += check_models(config)
+    problems += check_links(config)
     return problems
 
 
 def check_models(config: SwarmConfig) -> list[str]:
     """Every neural-code agent's model exists on OpenRouter. A short name that matches exactly one
     id ("deepseek-v4.1-flash") becomes that id ("deepseek/deepseek-v4.1-flash") - in config, so
-    launch uses it. Skipped when the list can't be had (no network)."""
+    launch uses it. Skipped when the list can't be had (no network). Claude Code and Codex use
+    their own model ids: not looked up here, the adapter says at startup if it has no such model."""
     import json
     import urllib.request
 
+    if not any(
+        adapter(a.command) == "neuralcode" for a in [*config.agents, *config.templates]
+    ):
+        return []
     try:
         with urllib.request.urlopen(
             "https://openrouter.ai/api/v1/models", timeout=5
@@ -106,7 +118,7 @@ def check_models(config: SwarmConfig) -> list[str]:
     problems = []
     for agent in [*config.agents, *config.templates]:
         if (
-            Path(agent.command[0]).name != "neuralcode" or agent.model in known
+            adapter(agent.command) != "neuralcode" or agent.model in known
         ):  # neural-code uses OpenRouter ids
             continue
         same = sorted(k for k in known if k.split("/", 1)[-1] == agent.model)
@@ -170,11 +182,11 @@ def check_links(config: SwarmConfig) -> list[str]:
                     problems.append(
                         f"policy '{name}': send names no agent called '{target}'"
                     )
-                    for template in policy.spawn.templates if policy.spawn else []:
-                        if template not in {t.id for t in config.templates}:
-                            problems.append(
-                                f"policy '{name}': spawn names no template called '{template}'"
-                            )
+            for template in policy.spawn.templates if policy.spawn else []:
+                if template not in {t.id for t in config.templates}:
+                    problems.append(
+                        f"policy '{name}': spawn names no template called '{template}'"
+                    )
             for folder in policy.write:
                 if folder not in config.swarm.shared and folder != PROJECT:
                     problems.append(

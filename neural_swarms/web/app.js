@@ -1000,12 +1000,7 @@ function appendEvent(ctx, e, replay = false) {
       }
       break;
     }
-    case "permission":
-      note(
-        "permission",
-        `⚠ asked permission: ${esc(e.title)} → <b>${esc(e.decision)}</b>`,
-      );
-      break;
+    case "permission": note("permission", `⚠ asked permission: ${esc(e.title)}${e.kind ? ` (${esc(e.kind)})` : ""} → <b>${esc(e.decision)}</b>${e.reason ? ` · ${esc(e.reason)}` : ""}`); break;
     case "message":
           note("msg out", `✉ <b>[${e.msg}] → ${esc(e.to)}</b>${e.in_reply_to ? ` · answering [${e.in_reply_to}]` : ""}${e.expect_reply ? " · expects a reply" : ""}${e.wake === false ? " · note, doesn't wake them" : ""}<blockquote class="mail">${esc(e.text)}</blockquote>`);
           break;
