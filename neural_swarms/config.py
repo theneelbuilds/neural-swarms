@@ -64,6 +64,9 @@ class SwarmSettings(Strict):
     # Tokens the whole swarm may use. Default: the agents' budgets added up. Set it lower and
     # the agents share a pool: each still has its own limit, and all of them stop at this one.
     budget_tokens: int | None = Field(None, gt=0)
+    # Agents can't read each other's folders, only their own and the shared folders their
+    # policies name in read or write. For markets, games, anything with secrets.
+    private: bool = False
 
 
 class Spawn(Strict):
@@ -81,8 +84,11 @@ class Policy(Strict):
         str
     ] = []  # agent ids it may start a conversation with, or "*" for everyone
     write: list[Name] = []  # shared folders it may write
+    read: list[
+        Name
+    ] = []  # shared folders it may read, when swarm.private is on (otherwise all)
     spawn: Spawn | None = None  # may create agents from templates (spawn_agent)
-    network: bool = False  # may reach the internet (writes stay fenced either way)
+    network: bool | None = None  # internet: on unless one of its policies says false
 
 
 class SwarmConfig(Strict):
@@ -120,22 +126,28 @@ class Caps(BaseModel):
 def rights(config, policy_names):
     """What a list of policies grants, before expanding names:
     {"send": set of ids or "*", "write": set of folders, "spawn": {"templates", "max", "depth"} or None,
-    "network": bool}."""
-    send, write, spawn, network = set(), set(), None, False
-    send, write, spawn = set(), set(), None
+    "read": set of folders, "network": bool}."""
+    send, write, read, spawn, network = set(), set(), set(), None, True
     for name in policy_names or []:
         policy = (config.policies or {}).get(name)
         if not policy:
             continue  # validate() reports it
         send |= set(policy.send)
         write |= set(policy.write)
-        network = network or policy.network
+        read |= set(policy.read) | set(policy.write)
+        network = network and policy.network is not False
         if policy.spawn:
             spawn = spawn or {"templates": set(), "max": 0, "depth": 0}
             spawn["templates"] |= set(policy.spawn.templates)
             spawn["max"] = max(spawn["max"], policy.spawn.max)
             spawn["depth"] = max(spawn["depth"], policy.spawn.depth)
-    return {"send": send, "write": write, "spawn": spawn, "network": network}
+    return {
+        "send": send,
+        "write": write,
+        "read": read,
+        "spawn": spawn,
+        "network": network,
+    }
 
 
 def expand(config, policy_names, me, ids):
@@ -146,6 +158,9 @@ def expand(config, policy_names, me, ids):
         "send": [i for i in ids if i != me and ("*" in r["send"] or i in r["send"])],
         "write": [f for f in [*config.swarm.shared, PROJECT] if f in r["write"]],
         "spawn": spawn,
+        "read": [
+            f for f in config.swarm.shared if f in r["read"] or not config.swarm.private
+        ],
         "network": r["network"],
     }
 
@@ -163,7 +178,8 @@ def grants(config):
                 "send": [o for o in ids if o != i],
                 "write": list(config.swarm.shared),
                 "spawn": None,
-                "network": False,
+                "read": list(config.swarm.shared),
+                "network": True,
             }
             for i in ids
         }

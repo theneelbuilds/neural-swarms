@@ -44,7 +44,7 @@ from pydantic import ValidationError
 from yaml import YAMLError
 
 from .config import PROJECT, Caps, grants, load, starters, total_budget
-from .home import HEARTBEAT, LOCK, LOG, REQUESTS, RUNS
+from .home import HEARTBEAT, HOME, LOCK, LOG, REQUESTS, RUNS
 from .permissions import respond
 from .sandbox import SANDBOXED, adapter_env, auth_method, session_settings, write_roots
 from .sandbox import adapter as adapter_of
@@ -189,7 +189,8 @@ def launch(path, caps=None, project=None):
                 can[agent.id],
                 frozen["start"],
                 menu,
-                project=frozen["project"],
+                project=project,
+                private=config.swarm.private,
             )
         )
         (run / "agents" / agent.id).mkdir(parents=True)
@@ -200,9 +201,9 @@ def launch(path, caps=None, project=None):
             run,
             agent.id,
             agent.command,
-            can[agent.id]["write"],
-            can[agent.id]["network"],
-            project=project,
+            can[agent.id],
+            config.swarm.private,
+            project=spec["cwd"],
         )
     (run / "swarm.json").write_text(json.dumps(frozen, indent=2))
 
@@ -212,7 +213,21 @@ def launch(path, caps=None, project=None):
     return run_id
 
 
-def setup(run, me, command, write, network=False, project=None):
+def hiding(run, can, private):
+    """What an agent may not read, and what it may read in there anyway. All of ~/.neural-swarms
+    is hidden - other runs, launch requests, and in its own run the event log, the other agents'
+    homes (their transcripts) and settings, the launched file with everyone's prompts - except
+    the agents' folders (only its own when the swarm is private) and the shared folders its grant
+    reads. Hiding whole folders, not a list of files, also covers agents spawned later."""
+    run = Path(run).resolve()
+    if private:
+        readable = [run / "shared" / name for name in can.get("read", [])]
+    else:
+        readable = [run / "agents", run / "shared"]
+    return [HOME.resolve() if HOME.resolve() in run.parents else run], readable
+
+
+def setup(run, me, command, can, private=False, project=None):
     """The command that starts an agent, after giving neural-code its settings and home.
 
     neural-code may write only inside its own folder; the settings let it write the
@@ -227,8 +242,19 @@ def setup(run, me, command, write, network=False, project=None):
         shutil.which(command[0]) or command[0],
         *command[1:],
     ]  # the installed program, found now
+    write, network = can["write"], can.get("network", True)
+    hide, readable = hiding(run, can, private)
     if adapter_of(command) in SANDBOXED:
-        return sandbox_wrap(command, adapter_of(command), run, me, write, project)
+        return sandbox_wrap(
+            command,
+            adapter_of(command),
+            run,
+            me,
+            write,
+            project,
+            hide=hide,
+            readable=readable,
+        )
     if Path(command[0]).name != "neuralcode":
         return list(command)
     folders = []
@@ -244,7 +270,12 @@ def setup(run, me, command, write, network=False, project=None):
         json.dumps(
             {
                 "permissions": {"write_paths": folders},
-                "sandbox": {"write_paths": folders, "network": bool(network)},
+                "sandbox": {
+                    "write_paths": folders,
+                    "network": bool(network),
+                    "deny_read": [str(p) for p in hide],
+                    "allow_read": [str(p) for p in readable],
+                },
             },
             indent=2,
         )
@@ -255,23 +286,66 @@ def setup(run, me, command, write, network=False, project=None):
 
 
 def where_things_are(
-    run, me, team, shared, can, start, templates, parent=None, project=None
+    run,
+    me,
+    team,
+    shared,
+    can,
+    start,
+    templates,
+    parent=None,
+    project=None,
+    private=False,
 ):
     """The part of every prompt the harness writes: where things are, and who you may talk to.
 
     team: every agent that exists now. can: this agent's grants. templates: what may be
     spawned, by id. parent: who created this agent, if it was spawned."""
     others = [a for a in team if a != me]
-    lines = [
-        "## Where things are (added by the harness)",
-        "",
-        f"You are `{me}`. Your folder is {run / 'agents' / me}/ - your working directory. Keep your own work there.",
-        "",
-        "Your teammates. You can read their folders, not write in them:",
-    ]
-    lines += [f"- `{o}`: {run / 'agents' / o}/" for o in others]
-    if shared:
-        lines += ["", "Shared folders - everyone can read them:"]
+    lines = ["## Where things are (added by the harness)", ""]
+    if project and PROJECT in can["write"]:
+        lines += [
+            f"You are `{me}`. Your working directory is the user's project, {project}/ - you edit it",
+            "directly: these are the user's real files, and your changes are the result. Work like a careful",
+            "engineer in someone's repo: change what the task needs, keep the style, run the tests. Don't",
+            "commit, push or create branches; the user reviews and commits.",
+            f"Your scratch folder (notes, drafts, nothing the user needs) is {run / 'agents' / me}/.",
+        ]
+    else:
+        lines += [
+            f"You are `{me}`. Your folder is {run / 'agents' / me}/ - your working directory. Keep your own work there."
+        ]
+        if project:
+            lines += [
+                "",
+                f"The user's project is {project}/. You can read it, not change it.",
+            ]
+    if can.get("network", True):
+        lines += [
+            "",
+            "You have internet access (to download packages, read docs, call services).",
+        ]
+    else:
+        lines += ["", "You have no internet access."]
+    readable = can.get("read", shared)
+    if private:
+        lines += [
+            "",
+            "Your teammates. Their folders are private: you can't read them, and they can't read yours:",
+        ]
+        lines += [f"- `{o}`" for o in others]
+    else:
+        lines += ["", "Your teammates. You can read their folders, not write in them:"]
+        lines += [f"- `{o}`: {run / 'agents' / o}/" for o in others]
+    if [s for s in shared if s in readable]:
+        lines += [
+            "",
+            (
+                "Shared folders you can read:"
+                if private
+                else "Shared folders - everyone can read them:"
+            ),
+        ]
         lines += [
             f"- {run / 'shared' / name}/"
             + (
@@ -280,23 +354,26 @@ def where_things_are(
                 else " (read only for you)"
             )
             for name in shared
+            if name in readable
         ]
-        if parent:
-            lines += [
-                "",
-                f"`{parent}` created you for a task: it's the message below. Reply to `{parent}` when you're done.",
-            ]
-        elif len(start) == len(team):
-            lines += [
-                "",
-                "Everyone started when you did, so a teammate's file may not exist yet.",
-            ]
+    if parent:
+        lines += [
+            "",
+            f"`{parent}` created you for a task: it's the message below. Reply to `{parent}` when you're done.",
+        ]
+    elif len(start) == len(team):
+        lines += [
+            "",
+            "Everyone started when you did, so a teammate's file may not exist yet.",
+        ]
     else:
         asleep = [o for o in others if o not in start]
         lines += [
             "",
-            f"At the start only {', '.join(f'`{s}`' for s in start)} began working. The others "
-            f"({', '.join(f'`{o}`' for o in asleep)}) start the first time someone messages them.",
+            (
+                f"At the start only {', '.join(f'`{s}`' for s in start)} began working. The others "
+                f"({', '.join(f'`{o}`' for o in asleep)}) start the first time someone messages them."
+            ),
         ]
     if project:
         lines += [
@@ -598,8 +675,9 @@ class Agent:
     same session, so it remembers everything.
     """
 
-    def __init__(self, spec, run, db, team):
+    def __init__(self, spec, run, db, team, swarm=None):
         self.spec, self.id, self.db, self.team = spec, spec["id"], db, team
+        swarm = swarm or {}
         self.status = (
             run / "status.json"
         )  # who is busy: the PostOffice writes it, mailbox.py reads it
@@ -637,7 +715,9 @@ class Agent:
         self.children = []  # whom it created
         self.spawned = 0
         self.depth = 0  # how many more generations below it may exist
-        self.templates = []  # what it may create agents from (spawn_agent is offered only if any)
+        self.templates = [t["id"] for t in swarm.get("templates") or []]
+        self.shared = (swarm.get("swarm") or {}).get("shared") or []
+        self.private = bool((swarm.get("swarm") or {}).get("private"))
         self.on_tokens = lambda: (
             None
         )  # the post office checks the budget on every update
@@ -693,7 +773,6 @@ class Agent:
                 str(self.outbox),
                 "--team",
                 ",".join(self.team),
-                "--status",
                 "--status",
                 str(self.status),
             ]
@@ -757,9 +836,7 @@ class Agent:
         proc = self.proc
         if proc is None or proc.stdin is None:
             raise RuntimeError("agent is not running")
-        proc.stdin.write(
-            (json.dumps({"jsonrpc": "2.0", **message}) + "\n").encode()
-        )
+        proc.stdin.write((json.dumps({"jsonrpc": "2.0", **message}) + "\n").encode())
 
     async def request(self, method, params):
         self.next_id += 1
@@ -897,18 +974,28 @@ class PostOffice:
 
     def __init__(self, run, swarm, db, price_list=None):
         self.db, self.folder, self.price_list = db, run, price_list or {}
+        self.swarm = swarm
         self.policies: dict[str, dict[str, Any]] = swarm.get("policies") or {}
         self.templates: dict[str, dict[str, Any]] = {
             t["id"]: t for t in swarm.get("templates") or []
         }
         self.shared = (swarm.get("swarm") or {}).get("shared") or []
+        self.private = bool((swarm.get("swarm") or {}).get("private"))
         self.project = swarm.get("project")
         self.max_agents = swarm.get("max_agents") or 8
         team = [spec["id"] for spec in swarm["agents"]]
         self.agents = {
-            spec["id"]: Agent(spec, run, db, team) for spec in swarm["agents"]
+            spec["id"]: Agent(spec, run, db, team, swarm) for spec in swarm["agents"]
         }
-        everyone = {i: {"send": [t for t in team if t != i], "write": []} for i in team}
+        everyone = {
+            i: {
+                "send": [t for t in team if t != i],
+                "write": [],
+                "read": list(self.shared),
+                "network": True,
+            }
+            for i in team
+        }
         self.grants: dict[str, dict[str, Any]] = cast(
             dict[str, dict[str, Any]],
             swarm["grants"] if "grants" in swarm else everyone,
@@ -938,15 +1025,15 @@ class PostOffice:
         else:
             agent.templates = []
 
-    def raw(self, policy_names) -> tuple[set[str], set[str], dict[str, Any] | None]:
-        """config.rights() on the frozen policies: send rules (ids or "*"), write, spawn."""
-        send: set[str] = set()
-        write: set[str] = set()
-        spawn: dict[str, Any] | None = None
+    def raw(self, policy_names):
+        """config.rights() on the frozen policies: send rules (ids or "*"), write, spawn, network, read."""
+        send, write, read, spawn, network = set(), set(), set(), None, True
         for name in policy_names or []:
             policy = self.policies.get(name) or {}
             send |= set(policy.get("send") or [])
             write |= set(policy.get("write") or [])
+            read |= set(policy.get("read") or []) | set(policy.get("write") or [])
+            network = network and policy.get("network") is not False
             if policy.get("spawn"):
                 s = policy["spawn"]
                 spawn = spawn or {"templates": set(), "max": 0, "depth": 0}
@@ -955,7 +1042,7 @@ class PostOffice:
                     max(spawn["max"], s["max"]),
                     max(spawn["depth"], s["depth"]),
                 )
-        return send, write, spawn
+        return send, write, spawn, network, read
 
     # ---- spawning
 
@@ -1015,7 +1102,7 @@ class PostOffice:
             return
         # Its rights: what its template's policies say, cut down to what its creator has.
         assert template is not None and grant is not None
-        send, write, sub = self.raw(template.get("policies"))
+        send, write, sub, network, read = self.raw(template.get("policies"))
         mine = self.grants[parent.id]
         can: dict[str, Any] = {
             "send": [
@@ -1025,6 +1112,13 @@ class PostOffice:
             ],
             "write": [f for f in self.shared if f in write and f in mine["write"]],
             "spawn": None,
+            "network": network and mine.get("network", True),
+            "read": [
+                f
+                for f in self.shared
+                if f in mine.get("read", self.shared)
+                and (f in read or not self.private)
+            ],
         }
         if parent.id not in can["send"]:
             can["send"].append(parent.id)  # it can always talk to whoever created it
@@ -1047,8 +1141,8 @@ class PostOffice:
                 self.folder,
                 name,
                 template["command"],
-                can["write"],
-                can["network"],
+                can,
+                self.private,
                 project=self.project,
             ),
             "prompt": template["prompt"].rstrip()
@@ -1063,6 +1157,7 @@ class PostOffice:
                 self.templates,
                 parent=parent.id,
                 project=self.project,
+                private=self.private
             ),
         }
         parent.budget -= cost  # its budget comes out of its creator's
@@ -1075,7 +1170,7 @@ class PostOffice:
         ):  # "*" means everyone - including agents created later
             if other.id != parent.id and "*" in self.raw(other.spec.get("policies"))[0]:
                 self.grants[other.id]["send"].append(name)
-        child = Agent(spec, self.folder, self.db, team)
+        child = Agent(spec, self.folder, self.db, team, self.swarm)
         child.depth, child.state = depth, "dormant"
         self.agents[name] = child
         self.enrol(child)
@@ -1769,9 +1864,7 @@ def watch(run_id, agent=None):
     if not (RUNS / run_id).exists():
         sys.exit(f"no run named {run_id}")
     if not path.exists():
-        print(
-            "waiting for the supervisor to start it (is `neural-swarm up` running?)"
-        )
+        print("waiting for the supervisor to start it (is `neural-swarm up` running?)")
     while not path.exists():
         time.sleep(0.5)
 
@@ -1912,7 +2005,12 @@ def report_wait(run_id, run, data):
             "select data from events where type = 'run_start' order by id limit 1"
         ).fetchone()
         order = json.loads(start[0])["agents"] if start else []
-        seen = {a for (a,) in db.execute("select distinct agent from events where agent is not null")}
+        seen = {
+            a
+            for (a,) in db.execute(
+                "select distinct agent from events where agent is not null"
+            )
+        }
         order += sorted(seen - set(order))
         for agent in order:
             turn = db.execute(
@@ -1994,15 +2092,13 @@ def init():
         Path.cwd() / ".agents" / skill,
     ]
     source = next(
-        (
-            p.resolve()
-            for p in candidates
-            if (p / "SKILL.md").is_file()
-        ),
+        (p.resolve() for p in candidates if (p / "SKILL.md").is_file()),
         None,
     )
     if source is None:
-        sys.exit(f"can't find the {name} skill (looked in {ROOT.parent / '.agents' / skill})")
+        sys.exit(
+            f"can't find the {name} skill (looked in {ROOT.parent / '.agents' / skill})"
+        )
     neural_home = Path(
         os.environ.get("NEURALCODE_HOME", Path.home() / ".agents")
     ).expanduser()

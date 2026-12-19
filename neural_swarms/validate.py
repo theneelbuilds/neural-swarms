@@ -192,6 +192,11 @@ def check_links(config: SwarmConfig) -> list[str]:
                     problems.append(
                         f"policy '{name}': write names '{folder}', which is not in swarm.shared"
                     )
+            for folder in policy.read:
+                if folder not in config.swarm.shared:
+                    problems.append(
+                        f"policy '{name}': read names '{folder}', which is not in swarm.shared"
+                    )
     problems += check_spawning(config)
 
     # Who can be woken: start from t=0 and follow who may message whom. Replies
@@ -243,6 +248,11 @@ def check_spawning(config: SwarmConfig) -> list[str]:
             if theirs["write"] - mine["write"]:
                 problems.append(
                     f"{where} '{name}' may write {', '.join(sorted(theirs['write'] - mine['write']))} "
+                    f"and {parent.id} may not"
+                )
+            if config.swarm.private and theirs["read"] - mine["read"]:
+                problems.append(
+                    f"{where} '{name}' may read {', '.join(sorted(theirs['read'] - mine['read']))} "
                     f"and {parent.id} may not"
                 )
             if theirs["network"] and not mine["network"]:
