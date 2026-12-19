@@ -90,6 +90,10 @@ def validate(
             problems.append(
                 f"{agent.id}: effort is only for Claude Code and Codex agents"
             )
+        if agent.temperature is not None and adapter(agent.command) != "neuralcode":
+            problems.append(
+                f"{agent.id}: temperature is only for neural-code agents (Claude Code and Codex don't let you set it)"
+            )
 
     problems += check_models(config)
     problems += check_links(config)

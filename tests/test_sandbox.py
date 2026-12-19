@@ -212,9 +212,7 @@ def test_auth_method_picks_the_login_the_environment_can_do():
         {"id": "browser", "type": "oauth"},
     ]
     assert auth_method(methods, {"OPENAI_API_KEY": "k"}) == "openai"
-    assert (
-        auth_method(methods, {"OPENAI_API_KEY": "k", "CODEX_API_KEY": "k"}) == "both"
-    )
+    assert auth_method(methods, {"OPENAI_API_KEY": "k", "CODEX_API_KEY": "k"}) == "both"
     assert auth_method(methods, {}) is None
     assert auth_method(methods, {"OPENAI_API_KEY": ""}) is None
     assert auth_method(None, {}) is None
@@ -370,8 +368,7 @@ def swarm_config(shared=("notes", "board"), private=False, policies=None, agents
         {
             "name": "test",
             "goal": "g",
-            "agents": agents
-            or [agent("a"), agent("b")],
+            "agents": agents or [agent("a"), agent("b")],
             "swarm": {"shared": list(shared), "private": private},
             "policies": policies,
         }
@@ -509,6 +506,45 @@ def test_setup_neuralcode_writes_its_settings_and_home(tmp_path, monkeypatch):
     assert data["sandbox"]["deny_read"] == [str(run)]
     assert data["sandbox"]["allow_read"] == [str(run / "agents"), str(run / "shared")]
     assert (run / "homes" / "me").is_dir()
+
+
+def test_setup_neuralcode_as_before(run, tmp_path):
+    program = fake_program(tmp_path / "bin", "neuralcode")
+    argv = swarm.setup(
+        run,
+        "me",
+        [str(program), "--acp"],
+        {"write": ["notes", "project"], "network": False},
+        project=str(tmp_path),
+    )
+    assert argv == [
+        str(program),
+        "--acp",
+        "--settings",
+        str(run / "settings" / "me.json"),
+        "--home",
+        str(run / "homes" / "me"),
+    ]
+    folders = [
+        str(run / "agents" / "me"),
+        str(run / "shared" / "notes"),
+    ]  # the project is its cwd, not an entry
+    assert json.loads((run / "settings" / "me.json").read_text()) == {
+        "permissions": {"write_paths": folders, "bash": {"*": "allow"}},
+        "sandbox": {
+            "write_paths": folders,
+            "network": False,
+            # the whole run is hidden (all of ~/.neural-swarms, when the run is in there) but the agents' folders (not private) and readable shared ones
+            "deny_read": [str(run.resolve())],
+            "allow_read": [
+                str(run.resolve() / "agents"),
+                str(run.resolve() / "logs" / "me.stderr"),
+            ],
+        },
+    }
+    assert (run / "homes" / "me").is_dir() and not (
+        run / "homes" / "me" / "tmp"
+    ).exists()
 
 
 def test_setup_neuralcode_can_write_the_users_project(tmp_path, monkeypatch):

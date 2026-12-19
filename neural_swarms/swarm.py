@@ -213,17 +213,18 @@ def launch(path, caps=None, project=None):
     return run_id
 
 
-def hiding(run, can, private):
+def hiding(run, me, can, private):
     """What an agent may not read, and what it may read in there anyway. All of ~/.neural-swarms
     is hidden - other runs, launch requests, and in its own run the event log, the other agents'
     homes (their transcripts) and settings, the launched file with everyone's prompts - except
     the agents' folders (only its own when the swarm is private) and the shared folders its grant
     reads. Hiding whole folders, not a list of files, also covers agents spawned later."""
     run = Path(run).resolve()
-    if private:
-        readable = [run / "shared" / name for name in can.get("read", [])]
-    else:
-        readable = [run / "agents", run / "shared"]
+    readable = [] if private else [run / "agents"]
+    readable += [run / "shared" / name for name in can.get("read", [])]
+    # Its own error log: the harness hands it over as stderr, and Node won't even start if it
+    # can't look at the file its stderr goes to.
+    readable.append(run / "logs" / f"{me}.stderr")
     return [HOME.resolve() if HOME.resolve() in run.parents else run], readable
 
 
@@ -243,7 +244,7 @@ def setup(run, me, command, can, private=False, project=None):
         *command[1:],
     ]  # the installed program, found now
     write, network = can["write"], can.get("network", True)
-    hide, readable = hiding(run, can, private)
+    hide, readable = hiding(run, me, can, private)
     if adapter_of(command) in SANDBOXED:
         return sandbox_wrap(
             command,
@@ -737,6 +738,8 @@ class Agent:
             env = adapter_env(agent_env(), adapter_home(self.run, self.id), kind)
         else:
             env = {**agent_env(keys=kind == "neuralcode"), "MODEL": self.spec["model"]}
+            if self.spec.get("temperature") is not None:
+                env["TEMPERATURE"] = str(self.spec["temperature"])
         self.proc = await asyncio.create_subprocess_exec(
             *command,
             cwd=self.cwd,
@@ -1157,7 +1160,7 @@ class PostOffice:
                 self.templates,
                 parent=parent.id,
                 project=self.project,
-                private=self.private
+                private=self.private,
             ),
         }
         parent.budget -= cost  # its budget comes out of its creator's
@@ -1711,8 +1714,9 @@ class PostOffice:
                     self.turns.add(task)
                     task.add_done_callback(self.turns.discard)
                 if agent.state == "idle" and any(m["wake"] for m in agent.inbox):
-                    if agent.turns >= MAX_TURNS:
-                        self.fail(agent, f"reached {MAX_TURNS} turns")
+                    limit = agent.spec.get("max_turns") or MAX_TURNS
+                    if agent.turns >= limit:
+                        self.fail(agent, f"reached {limit} turns")
                         continue
                     batch, agent.inbox = agent.inbox, []
                     self.start_turn(agent, self.wake_text(agent, batch), batch)
