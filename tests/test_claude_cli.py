@@ -188,7 +188,8 @@ calls = os.environ["FAKE_CALLS"]
 message = json.loads(sys.stdin.readline())
 with open(calls, "a") as log:
     log.write(json.dumps({"args": sys.argv[1:], "message": message, "env": {k: os.environ.get(k) for k in (
-        "ANTHROPIC_API_KEY", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "TMPDIR", "CLAUDE_CODE_TMPDIR", "HOME")}}) + "\n")
+            "ANTHROPIC_API_KEY", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "TMPDIR", "CLAUDE_CODE_TMPDIR", "HOME",
+            "CLAUDE_CODE_OAUTH_TOKEN")}}) + "\n")
 def out(event): print(json.dumps(event), flush=True)
 usage = {"input_tokens": 3, "cache_creation_input_tokens": 100, "cache_read_input_tokens": 1000, "output_tokens": 7}
 if os.environ.get("FAKE_MODE") == "crash":
@@ -216,6 +217,7 @@ def make_agent(tmp_path, monkeypatch, mode="ok", spec=None):
     monkeypatch.setenv("FAKE_MODE", mode)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-should-not-reach-claude")
     monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat-subscription")
     monkeypatch.setenv("CLAUDECODE", "1")
     run = tmp_path / "run"
     (run / "agents").mkdir(parents=True)

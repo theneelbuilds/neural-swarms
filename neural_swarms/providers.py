@@ -145,8 +145,8 @@ def logged_in(name):
             "CODEX_API_KEY",
             "CODEX_HOME",
         )
-        and not k.startswith("CLAUDE_CODE_")
-    }
+        and (not k.startswith("CLAUDE_CODE_") or k == "CLAUDE_CODE_OAUTH_TOKEN")
+    }  # the token is a login
     try:
         return (
             subprocess.run(

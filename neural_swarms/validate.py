@@ -27,7 +27,7 @@ from .config import (
     total_budget,
 )
 from .home import COMMANDS
-from .sandbox import SANDBOXED, adapter, check_platform
+from .sandbox import SANDBOXED, adapter, check_platform, warning
 
 
 def validate(
@@ -357,6 +357,13 @@ def main(args=None):
     print(
         f"OK: {len(config.agents)} agents, {total_budget(config):,} tokens in total{pool}"
     )
+    if (
+        any(
+            adapter(a.command) in SANDBOXED for a in [*config.agents, *config.templates]
+        )
+        and warning()
+    ):
+        print(f"note: {warning()}")
 
 
 if __name__ == "__main__":
